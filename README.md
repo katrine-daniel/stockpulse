@@ -2,7 +2,10 @@
 
 **Why do shoppers visit stores only to find items unavailable?** StockPulse shows which nearby stores actually have a product before you leave home, lets you hold it for pickup, and gives retailers one live view of every shelf.
 
+**[▶ Try the live demo](https://katrine-daniel.github.io/stockpulse/)** · no sign-up, runs in your browser
+
 [![CI](https://github.com/katrine-daniel/stockpulse/actions/workflows/ci.yml/badge.svg)](https://github.com/katrine-daniel/stockpulse/actions/workflows/ci.yml)
+[![Deploy](https://github.com/katrine-daniel/stockpulse/actions/workflows/pages.yml/badge.svg)](https://github.com/katrine-daniel/stockpulse/actions/workflows/pages.yml)
 
 This repo has two parts:
 
