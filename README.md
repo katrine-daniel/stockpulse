@@ -1,23 +1,72 @@
 # StockPulse
 
-A store inventory API that tells shoppers what's in stock nearby **and never oversells**, even when hundreds of people buy the last units at the same moment.
-
-> **Headline result:** 500 concurrent buyers race for the last 50 units. Exactly 50 orders succeed, 450 get `409 out_of_stock`, and stock ends at 0. This runs as a test on every change.
+**Why do shoppers visit stores only to find items unavailable?** StockPulse shows which nearby stores actually have a product before you leave home, lets you hold it for pickup, and gives retailers one live view of every shelf.
 
 [![CI](https://github.com/katrine-daniel/stockpulse/actions/workflows/ci.yml/badge.svg)](https://github.com/katrine-daniel/stockpulse/actions/workflows/ci.yml)
 
-## Run it
+This repo has two parts:
 
-Needs Node.js 24 or newer. No Docker, no database server, no accounts. It uses Node's built-in SQLite and creates dummy data on first start.
+| Part | What it is | Run it |
+|---|---|---|
+| **Frontend demo** (`web/`) | React + TypeScript + Tailwind app: shopper app, retailer dashboard and stockout simulator, running entirely on local dummy data | `npm run dev` |
+| **Inventory API** (`src/`) | Fastify + SQLite API that never oversells, with a live SSE dashboard | `npm start` |
+
+## Frontend demo
+
+Needs Node.js 24 or newer. No API, backend, database or API keys.
 
 ```bash
 npm install
+npm run dev        # open http://localhost:5173
+```
+
+Everything runs in the browser with realistic dummy data: **5 fictional stores in Gurgaon, 30 products in 7 categories, sample orders and 7 days of stock history**. Changes are saved to `localStorage`, and **Reset demo** in the header puts everything back.
+
+**Shopper app**
+- Search, browse categories, filter to "in stock nearby" and sort by nearest, price or name
+- Pick your locality; every product shows the nearest store with stock, the distance, and how many stores have it
+- Product page with live counts per store, freshness ("updated 12 min ago") and one-tap reserve for pickup with a pickup code
+- Back-in-stock alerts for products that are out everywhere, plus in-stock alternatives from the same category
+- **My pickups** lists active reservations (cancel returns the units to the shelf) and alerts
+
+**Retailer dashboard**
+- Per-store or network-wide KPIs: products, units on hand, inventory value, low stock, out of stock
+- 7-day stock movement chart, shelf-health donut and inventory value by category
+- Inventory table with search, category and status filters, inline quantity editing, one-tap +20 restock and "restock all low items"
+- Orders (mark ready, complete, cancel) and stock movement history
+- Every change shows up immediately in the shopper app. Try it: turn on an alert for Greek Yogurt, restock it here, and watch the alert fire.
+
+**Stockout simulator**
+- Pick a product, store, starting stock, crowd size and units per shopper
+- Run the same crowd with and without live counts and compare: purchases, shoppers told before leaving, wasted trips and oversold orders
+
+### Frontend structure
+
+```
+web/src/
+  data/         stores, products, seed inventory/orders/history (TypeScript, deterministic)
+  state/        DemoStore: one reducer for inventory, orders, movements and alerts, persisted to localStorage
+  lib/          availability (nearest store, alternatives), formatting, hash router
+  components/   layout, UI primitives, hand-built SVG charts, reserve dialog, toasts
+  pages/        Home, Shop, ProductDetail, Pickups, Retailer, Simulator
+```
+
+Scripts: `npm run dev`, `npm run build`, `npm run preview`, `npm run typecheck`.
+
+## Inventory API
+
+> **Headline result:** 500 concurrent buyers race for the last 50 units. Exactly 50 orders succeed, 450 get `409 out_of_stock`, and stock ends at 0. This runs as a test on every change.
+
+Uses Node's built-in SQLite and creates dummy data on first start.
+
+```bash
 npm start          # open http://localhost:4000 for the live dashboard
+npm run dev:api    # same, restarting on file changes
 npm test           # 9 tests, including the 500-buyer race
 npm run seed       # reset the dummy data
 ```
 
-## Live dashboard
+### Live dashboard
 
 Open `http://localhost:4000` after `npm start`:
 
@@ -27,7 +76,7 @@ Open `http://localhost:4000` after `npm start`:
 - **Simulate shoppers.** Random orders and restocks across all stores, so the dashboard looks like a busy evening.
 - **Oversold counter.** Always 0. If it ever isn't, something is broken.
 
-## Architecture
+### Architecture
 
 ```mermaid
 flowchart LR
@@ -37,7 +86,7 @@ flowchart LR
   BUS -- Server-Sent Events --> B
 ```
 
-## API
+### API
 
 | Method | Path | What it does |
 |---|---|---|
@@ -62,7 +111,7 @@ curl -X POST http://localhost:4000/orders \
   -d '{"storeId":1,"items":[{"productId":2,"qty":1}]}'
 ```
 
-## Design decisions
+### Design decisions
 
 **One conditional UPDATE instead of read-then-write.** Stock is decremented with
 `UPDATE inventory SET qty = qty - ? WHERE ... AND qty >= ?`. If it changes 0 rows, there wasn't enough stock. Reading the quantity first and then writing it leaves a gap where two buyers both see "1 left". This approach has no such gap, and it works the same way on Postgres.
@@ -77,7 +126,7 @@ curl -X POST http://localhost:4000/orders \
 
 **Money as integers.** Prices are stored in paise, so there are no floating-point rounding errors.
 
-## What changes at 100x scale
+### What changes at 100x scale
 
 - SQLite → Postgres (the SQL is already compatible), with read replicas for availability lookups
 - An in-memory cache, then Redis, for availability reads

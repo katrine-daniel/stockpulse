@@ -1,19 +1,35 @@
 {
   "name": "stockpulse",
   "version": "0.1.0",
-  "description": "Real-time store inventory API that never oversells",
+  "description": "Find products in stock at nearby stores — shopper app, retailer dashboard and stockout simulator, plus an inventory API that never oversells",
   "type": "module",
   "private": true,
   "engines": {
     "node": ">=24"
   },
   "scripts": {
-    "seed": "node src/seed.ts",
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit -p web",
     "start": "node src/server.ts",
-    "dev": "node --watch src/server.ts",
+    "dev:api": "node --watch src/server.ts",
+    "seed": "node src/seed.ts",
     "test": "node --test \"test/**/*.test.ts\""
   },
   "dependencies": {
-    "fastify": "^5.2.1"
+    "fastify": "^5.2.1",
+    "lucide-react": "^1.84.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.3.5",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.0",
+    "tailwindcss": "^4.3.5",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.0"
   }
 }
