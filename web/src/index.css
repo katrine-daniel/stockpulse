@@ -3,22 +3,34 @@
 @theme {
   --font-sans: "Inter", ui-sans-serif, system-ui, "Segoe UI", sans-serif;
   --font-display: "Plus Jakarta Sans", "Inter", ui-sans-serif, system-ui, sans-serif;
+
+  /* Navy: the one brand colour. 700 is the primary action colour. */
+  --color-brand-50: #f2f5fa;
+  --color-brand-100: #e3e9f3;
+  --color-brand-200: #c5d2e6;
+  --color-brand-300: #98add0;
+  --color-brand-400: #6582b3;
+  --color-brand-500: #3f5f97;
+  --color-brand-600: #284a80;
+  --color-brand-700: #1b3a6b;
+  --color-brand-800: #152d54;
+  --color-brand-900: #0f2140;
+  --color-brand-950: #09152b;
 }
 
 @layer base {
   html {
     -webkit-font-smoothing: antialiased;
-    scroll-behavior: smooth;
   }
   body {
-    @apply bg-neutral-50 text-neutral-900;
+    @apply bg-slate-50 text-slate-800;
   }
   h1, h2, h3 {
-    @apply font-display tracking-tight;
+    @apply font-display tracking-tight text-slate-900;
     text-wrap: balance;
   }
   :focus-visible {
-    @apply outline-2 outline-offset-2 outline-violet-600;
+    @apply outline-2 outline-offset-2 outline-brand-600;
   }
 }
 

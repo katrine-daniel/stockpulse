@@ -36,20 +36,20 @@ export function ToastProvider({ children }: { children: ReactNode }) {
             <div
               key={t.id}
               role="status"
-              className="pointer-events-auto flex w-full max-w-sm items-start gap-3 rounded-xl border border-neutral-200 bg-white p-3.5 shadow-lg shadow-neutral-900/5"
+              className="pointer-events-auto flex w-full max-w-sm items-start gap-3 rounded-xl border border-slate-200 bg-white p-3.5 shadow-lg shadow-slate-900/5"
             >
               <Icon
                 className={
-                  t.tone === "success" ? "mt-0.5 size-5 shrink-0 text-emerald-600" : t.tone === "alert" ? "mt-0.5 size-5 shrink-0 text-violet-600" : "mt-0.5 size-5 shrink-0 text-neutral-500"
+                  t.tone === "success" ? "mt-0.5 size-5 shrink-0 text-teal-600" : t.tone === "alert" ? "mt-0.5 size-5 shrink-0 text-brand-600" : "mt-0.5 size-5 shrink-0 text-slate-500"
                 }
               />
               <div className="min-w-0 flex-1">
-                <p className="text-sm font-semibold text-neutral-900">{t.title}</p>
-                {t.body && <p className="mt-0.5 text-sm text-neutral-600">{t.body}</p>}
+                <p className="text-sm font-semibold text-slate-900">{t.title}</p>
+                {t.body && <p className="mt-0.5 text-sm text-slate-600">{t.body}</p>}
               </div>
               <button
                 onClick={() => dismiss(t.id)}
-                className="rounded-md p-1 text-neutral-400 hover:bg-neutral-100 hover:text-neutral-700"
+                className="rounded-md p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
                 aria-label="Dismiss notification"
               >
                 <X className="size-4" />

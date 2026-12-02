@@ -18,18 +18,18 @@ export function MovementChart({ days }: { days: { label: string; sold: number; r
       <svg viewBox={`0 0 ${W} ${H}`} className="w-full" role="img" aria-label="Units sold and restocked per day, last 7 days">
         {ticks.map((t) => (
           <g key={t}>
-            <line x1={padL} x2={W} y1={y(t)} y2={y(t)} className="stroke-neutral-200" strokeDasharray={t === 0 ? undefined : "3 4"} />
-            <text x={padL - 8} y={y(t) + 4} textAnchor="end" className="fill-neutral-400 text-[11px] tabular-nums">{t}</text>
+            <line x1={padL} x2={W} y1={y(t)} y2={y(t)} className="stroke-slate-200" strokeDasharray={t === 0 ? undefined : "3 4"} />
+            <text x={padL - 8} y={y(t) + 4} textAnchor="end" className="fill-slate-400 text-[11px] tabular-nums">{t}</text>
           </g>
         ))}
         {days.map((d, i) => {
           const cxm = padL + groupW * i + groupW / 2;
           return (
             <g key={d.label} onMouseEnter={() => setHover(i)} onMouseLeave={() => setHover(null)}>
-              <rect x={padL + groupW * i} y={padT} width={groupW} height={H - padT - padB} className={hover === i ? "fill-neutral-100" : "fill-transparent"} />
-              <rect x={cxm - barW - 2} y={y(d.sold)} width={barW} height={y(0) - y(d.sold)} rx={4} className="fill-violet-600" />
-              <rect x={cxm + 2} y={y(d.restocked)} width={barW} height={y(0) - y(d.restocked)} rx={4} className="fill-violet-200" />
-              <text x={cxm} y={H - 8} textAnchor="middle" className={cx("text-[11px]", i === days.length - 1 ? "fill-neutral-800 font-semibold" : "fill-neutral-500")}>
+              <rect x={padL + groupW * i} y={padT} width={groupW} height={H - padT - padB} className={hover === i ? "fill-slate-100" : "fill-transparent"} />
+              <rect x={cxm - barW - 2} y={y(d.sold)} width={barW} height={y(0) - y(d.sold)} rx={3} className="fill-brand-700" />
+              <rect x={cxm + 2} y={y(d.restocked)} width={barW} height={y(0) - y(d.restocked)} rx={3} className="fill-teal-400" />
+              <text x={cxm} y={H - 8} textAnchor="middle" className={cx("text-[11px]", i === days.length - 1 ? "fill-slate-800 font-semibold" : "fill-slate-500")}>
                 {d.label}
               </text>
             </g>
@@ -38,17 +38,17 @@ export function MovementChart({ days }: { days: { label: string; sold: number; r
       </svg>
       {hover !== null && (
         <div
-          className="pointer-events-none absolute top-0 rounded-lg border border-neutral-200 bg-white px-3 py-2 text-xs shadow-lg"
+          className="pointer-events-none absolute top-0 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs shadow-lg"
           style={{ left: `${((padL + groupW * hover + groupW / 2) / W) * 100}%`, transform: "translateX(-50%)" }}
         >
-          <p className="font-semibold text-neutral-900">{days[hover].label}</p>
-          <p className="text-neutral-600"><span className="mr-1 inline-block size-2 rounded-sm bg-violet-600" />Sold {days[hover].sold}</p>
-          <p className="text-neutral-600"><span className="mr-1 inline-block size-2 rounded-sm bg-violet-200" />Restocked {days[hover].restocked}</p>
+          <p className="font-semibold text-slate-900">{days[hover].label}</p>
+          <p className="text-slate-600"><span className="mr-1 inline-block size-2 rounded-sm bg-brand-700" />Sold {days[hover].sold}</p>
+          <p className="text-slate-600"><span className="mr-1 inline-block size-2 rounded-sm bg-teal-400" />Restocked {days[hover].restocked}</p>
         </div>
       )}
-      <div className="mt-2 flex gap-4 text-xs text-neutral-500">
-        <span className="inline-flex items-center gap-1.5"><span className="size-2.5 rounded-sm bg-violet-600" />Units sold & reserved</span>
-        <span className="inline-flex items-center gap-1.5"><span className="size-2.5 rounded-sm bg-violet-200" />Units restocked</span>
+      <div className="mt-2 flex gap-4 text-xs text-slate-500">
+        <span className="inline-flex items-center gap-1.5"><span className="size-2.5 rounded-sm bg-brand-700" />Units sold & reserved</span>
+        <span className="inline-flex items-center gap-1.5"><span className="size-2.5 rounded-sm bg-teal-400" />Units restocked</span>
       </div>
     </div>
   );
@@ -66,7 +66,7 @@ export function HealthDonut({ ok, low, out }: { ok: number; low: number; out: nu
   const total = ok + low + out || 1;
   const R = 52, C = 2 * Math.PI * R;
   const segs = [
-    { v: ok, cls: "stroke-emerald-500", fill: "fill-emerald-500", label: "Healthy" },
+    { v: ok, cls: "stroke-teal-500", fill: "fill-teal-500", label: "Healthy" },
     { v: low, cls: "stroke-amber-400", fill: "fill-amber-400", label: "Low" },
     { v: out, cls: "stroke-rose-500", fill: "fill-rose-500", label: "Out" },
   ];
@@ -74,7 +74,7 @@ export function HealthDonut({ ok, low, out }: { ok: number; low: number; out: nu
   return (
     <div className="flex flex-wrap items-center gap-6">
       <svg viewBox="0 0 140 140" className="size-36 shrink-0" role="img" aria-label={`Stock health: ${ok} healthy, ${low} low, ${out} out of stock`}>
-        <circle cx="70" cy="70" r={R} fill="none" className="stroke-neutral-100" strokeWidth="16" />
+        <circle cx="70" cy="70" r={R} fill="none" className="stroke-slate-100" strokeWidth="16" />
         <g transform="rotate(-90 70 70)">
         {segs.map((s) => {
           const len = (s.v / total) * C;
@@ -86,10 +86,10 @@ export function HealthDonut({ ok, low, out }: { ok: number; low: number; out: nu
           return el;
         })}
         </g>
-        <text x="70" y="72" textAnchor="middle" className="fill-neutral-900 font-display text-[22px] font-bold">
+        <text x="70" y="72" textAnchor="middle" className="fill-slate-900 font-display text-[22px] font-bold">
           {Math.round((ok / total) * 100)}%
         </text>
-        <text x="70" y="89" textAnchor="middle" className="fill-neutral-500 text-[10px]">
+        <text x="70" y="89" textAnchor="middle" className="fill-slate-500 text-[10px]">
           healthy
         </text>
       </svg>
@@ -97,8 +97,8 @@ export function HealthDonut({ ok, low, out }: { ok: number; low: number; out: nu
         {segs.map((s) => (
           <li key={s.label} className="flex items-center gap-2">
             <svg className="size-2.5" viewBox="0 0 10 10"><rect width="10" height="10" rx="2" className={s.fill} /></svg>
-            <span className="w-16 text-neutral-600">{s.label}</span>
-            <span className="font-semibold tabular-nums text-neutral-900">{s.v}</span>
+            <span className="w-16 text-slate-600">{s.label}</span>
+            <span className="font-semibold tabular-nums text-slate-900">{s.v}</span>
           </li>
         ))}
       </ul>
@@ -114,11 +114,11 @@ export function HBars({ rows, format }: { rows: { label: string; value: number }
       {rows.map((r) => (
         <li key={r.label}>
           <div className="flex items-baseline justify-between gap-3 text-sm">
-            <span className="truncate text-neutral-600">{r.label}</span>
-            <span className="font-medium tabular-nums text-neutral-900">{format(r.value)}</span>
+            <span className="truncate text-slate-600">{r.label}</span>
+            <span className="font-medium tabular-nums text-slate-900">{format(r.value)}</span>
           </div>
-          <div className="mt-1.5 h-2 rounded-full bg-neutral-100">
-            <div className="h-2 rounded-full bg-violet-500 transition-[width] duration-500" style={{ width: `${(r.value / max) * 100}%` }} />
+          <div className="mt-1.5 h-2 rounded-full bg-slate-100">
+            <div className="h-2 rounded-full bg-brand-600 transition-[width] duration-500" style={{ width: `${(r.value / max) * 100}%` }} />
           </div>
         </li>
       ))}

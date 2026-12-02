@@ -45,21 +45,21 @@ export function ProductDetail({ id }: { id: string }) {
   return (
     <div className="mx-auto max-w-7xl px-4 py-8 sm:px-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <a href={href("shop")} className="inline-flex items-center gap-1.5 text-sm font-medium text-neutral-600 hover:text-violet-700">
+        <a href={href()} className="inline-flex items-center gap-1.5 text-sm font-medium text-slate-600 hover:text-brand-700">
           <ArrowLeft className="size-4" /> All products
         </a>
         <LocalityPicker />
       </div>
 
-      <div className="mt-6 grid gap-8 lg:grid-cols-[minmax(0,0.9fr)_minmax(0,1.1fr)] lg:gap-12">
+      <div className="mt-6 grid grid-cols-1 gap-8 lg:grid-cols-[minmax(0,0.75fr)_minmax(0,1.25fr)] lg:gap-10">
         <div className="min-w-0">
-          <ProductImage product={product} size="lg" />
+          <ProductImage product={product} size="lg" className="max-h-[28rem] lg:sticky lg:top-24" />
         </div>
 
         <div className="min-w-0">
-          <p className="text-sm font-medium text-violet-700">{categoryById(product.category).name}</p>
-          <h1 className="mt-1 text-3xl font-extrabold text-neutral-950 sm:text-4xl">{product.name}</h1>
-          <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-neutral-500">
+          <p className="text-sm font-medium text-brand-600">{categoryById(product.category).name}</p>
+          <h1 className="mt-1 text-2xl font-bold sm:text-3xl">{product.name}</h1>
+          <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-slate-500">
             <span>{product.brand}</span>
             <span aria-hidden="true">·</span>
             <span>{product.unit}</span>
@@ -70,16 +70,16 @@ export function ProductDetail({ id }: { id: string }) {
             <span className="font-display text-3xl font-bold tabular-nums">{inr(product.price)}</span>
             {product.mrp > product.price && (
               <>
-                <span className="text-neutral-400 line-through tabular-nums">MRP {inr(product.mrp)}</span>
-                <span className="rounded-md bg-violet-50 px-1.5 py-0.5 text-xs font-semibold text-violet-700">{off}% off</span>
+                <span className="text-slate-400 line-through tabular-nums">MRP {inr(product.mrp)}</span>
+                <span className="rounded bg-teal-50 px-1.5 py-0.5 text-xs font-semibold text-teal-800">{off}% off</span>
               </>
             )}
           </div>
-          <p className="mt-4 max-w-prose leading-relaxed text-neutral-600">{product.description}</p>
-          <p className="mt-2 text-xs text-neutral-400">SKU {product.sku}</p>
+          <p className="mt-4 max-w-prose leading-relaxed text-slate-600">{product.description}</p>
+          <p className="mt-2 text-xs text-slate-400">SKU {product.sku}</p>
 
           {allOut && (
-            <div className="mt-6 rounded-2xl border border-rose-200 bg-rose-50/60 p-4">
+            <div className="mt-6 rounded-xl border border-rose-200 bg-rose-50/60 p-4">
               <div className="flex items-start gap-3">
                 <TriangleAlert className="mt-0.5 size-5 shrink-0 text-rose-600" />
                 <div className="min-w-0 flex-1">
@@ -97,21 +97,21 @@ export function ProductDetail({ id }: { id: string }) {
           )}
 
           <Card className="mt-6">
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-neutral-100 px-5 py-4">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-5 py-4">
               <div>
                 <h2 className="text-base font-bold">Availability near {locality.name}</h2>
-                <p className="text-sm text-neutral-500">In stock at {inStock.length} of {avail.length} stores</p>
+                <p className="text-sm text-slate-500">In stock at {inStock.length} of {avail.length} stores</p>
               </div>
-              <span className="inline-flex items-center gap-1.5 text-xs text-emerald-700">
-                <span className="size-1.5 animate-pulse rounded-full bg-emerald-500" /> Live counts
+              <span className="inline-flex items-center gap-1.5 text-xs text-teal-700">
+                <span className="size-1.5 animate-pulse rounded-full bg-teal-500" /> Live counts
               </span>
             </div>
-            <ul className="divide-y divide-neutral-100">
+            <ul className="divide-y divide-slate-100">
               {avail.map((a) => (
                 <li key={a.store.id} className="flex flex-wrap items-center gap-x-4 gap-y-2 px-5 py-3.5">
                   <div className="min-w-0 flex-1 basis-56">
-                    <p className="font-medium text-neutral-900">{a.store.name}</p>
-                    <p className="mt-0.5 flex flex-wrap items-center gap-x-2 text-xs text-neutral-500">
+                    <p className="font-medium text-slate-900">{a.store.name}</p>
+                    <p className="mt-0.5 flex flex-wrap items-center gap-x-2 text-xs text-slate-500">
                       <span className="inline-flex items-center gap-1"><MapPin className="size-3.5" />{a.store.area} · {km(a.distance)}</span>
                       <span className="inline-flex items-center gap-1"><Clock className="size-3.5" />updated {timeAgo(a.updatedAt)}</span>
                     </p>
@@ -123,8 +123,8 @@ export function ProductDetail({ id }: { id: string }) {
                 </li>
               ))}
             </ul>
-            <p className="flex items-center gap-2 border-t border-neutral-100 bg-neutral-50/70 px-5 py-3 text-xs text-neutral-500">
-              <ShieldCheck className="size-4 text-violet-600" />
+            <p className="flex items-center gap-2 border-t border-slate-100 bg-slate-50/70 px-5 py-3 text-xs text-slate-500">
+              <ShieldCheck className="size-4 shrink-0 text-teal-600" />
               Reserving takes the units off the store's count instantly, so the last item can't be sold twice.
             </p>
           </Card>
@@ -137,7 +137,7 @@ export function ProductDetail({ id }: { id: string }) {
             title={allOut ? "In stock alternatives" : "You might also like"}
             sub={allOut ? `Similar ${categoryById(product.category).name.toLowerCase()} available near ${locality.name} right now.` : "Similar products in stock nearby."}
           />
-          <div className="mt-4 grid grid-cols-2 gap-3 sm:gap-4 md:grid-cols-4">
+          <div className="mt-4 grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4">
             {alternatives.map((x) => <ProductCard key={x.product.id} product={x.product} />)}
           </div>
         </section>

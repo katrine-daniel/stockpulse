@@ -6,7 +6,7 @@ export const CATEGORIES: Category[] = [
   { id: "bakery", name: "Bakery", tile: "bg-amber-100/70", ink: "text-amber-600" },
   { id: "staples", name: "Staples", tile: "bg-orange-100/70", ink: "text-orange-600" },
   { id: "snacks-drinks", name: "Snacks & Drinks", tile: "bg-rose-100/70", ink: "text-rose-600" },
-  { id: "personal-care", name: "Personal Care", tile: "bg-violet-100/70", ink: "text-violet-600" },
+  { id: "personal-care", name: "Personal Care", tile: "bg-brand-100/70", ink: "text-brand-600" },
   { id: "household", name: "Household", tile: "bg-teal-100/70", ink: "text-teal-600" },
 ];
 
@@ -34,8 +34,8 @@ const SEED: Seed[] = [
     description: "Pasteurised toned milk with 3% fat. Delivered fresh to stores every morning before 6 AM." },
   { id: "p08", name: "Greek Yogurt, Plain", brand: "DailyDew", category: "dairy-eggs", unit: "400 g", price: 120, mrp: 140, icon: "IceCreamBowl", reorderLevel: 6,
     description: "Thick, high-protein strained yogurt with no added sugar. 10 g protein per serving." },
-  { id: "p09", name: "Fresh Paneer", brand: "DailyDew", category: "dairy-eggs", unit: "200 g", price: 95, mrp: 110, icon: "Cuboid", reorderLevel: 6,
-    description: "Soft malai paneer made from full-cream milk. Vacuum packed to stay fresh for 5 days." },
+  { id: "p09", name: "Aged Gouda Cheese", brand: "DailyDew", category: "dairy-eggs", unit: "200 g", price: 295, mrp: 330, icon: "Cuboid", reorderLevel: 6,
+    description: "Mild, nutty gouda aged for 3 months at a small dairy in the Nilgiris. Great on toast or a cheese board." },
   { id: "p10", name: "Farm Eggs", brand: "Hearth & Grain", category: "dairy-eggs", unit: "12 pcs", price: 96, mrp: 108, icon: "Egg", reorderLevel: 8,
     description: "Brown eggs from free-range hens, collected within 48 hours of reaching the store." },
   { id: "p11", name: "Salted Butter", brand: "DailyDew", category: "dairy-eggs", unit: "100 g", price: 58, mrp: 60, icon: "Sandwich", reorderLevel: 8,
@@ -54,8 +54,8 @@ const SEED: Seed[] = [
     description: "Stone-ground whole wheat flour from MP Sharbati wheat. Makes soft rotis that stay fresh longer." },
   { id: "p16", name: "Basmati Rice", brand: "Kitchen Kind", category: "staples", unit: "1 kg", price: 165, mrp: 199, icon: "Soup", reorderLevel: 8,
     description: "Aged long-grain basmati rice. Cooks fluffy and fragrant, ideal for biryani and pulao." },
-  { id: "p17", name: "Toor Dal", brand: "Kitchen Kind", category: "staples", unit: "1 kg", price: 149, mrp: 170, icon: "Bean", reorderLevel: 8,
-    description: "Unpolished split pigeon peas, cleaned and sorted. Cooks quickly with a rich, nutty taste." },
+  { id: "p17", name: "Kabuli Chana", brand: "Kitchen Kind", category: "staples", unit: "1 kg", price: 139, mrp: 160, icon: "Bean", reorderLevel: 8,
+    description: "Large, creamy white chickpeas, cleaned and sorted. Soak overnight for chole or hummus." },
   { id: "p18", name: "Cold-Pressed Mustard Oil", brand: "Spice Route", category: "staples", unit: "1 L", price: 189, mrp: 220, icon: "Droplet", reorderLevel: 6,
     description: "Kachi ghani mustard oil, cold-pressed to keep its strong aroma and natural pungency." },
   { id: "p19", name: "Himalayan Rock Salt", brand: "Spice Route", category: "staples", unit: "1 kg", price: 49, mrp: 55, icon: "Mountain", reorderLevel: 6,
@@ -70,8 +70,8 @@ const SEED: Seed[] = [
     description: "80:20 coffee–chicory blend, medium roast, ground for traditional filter brewing." },
   { id: "p23", name: "Masala Chai Leaves", brand: "Spice Route", category: "snacks-drinks", unit: "250 g", price: 155, mrp: 175, icon: "Leaf", reorderLevel: 6,
     description: "Assam CTC tea blended with cardamom, ginger and cinnamon for a strong, spiced cup." },
-  { id: "p24", name: "Tender Coconut Water", brand: "PureNest", category: "snacks-drinks", unit: "1 L", price: 99, mrp: 120, icon: "CupSoda", reorderLevel: 8,
-    description: "100% natural coconut water with no added sugar or preservatives." },
+  { id: "p24", name: "Alphonso Mango Smoothie", brand: "PureNest", category: "snacks-drinks", unit: "300 ml", price: 99, mrp: 120, icon: "CupSoda", reorderLevel: 8,
+    description: "Thick smoothie made with Ratnagiri Alphonso mangoes and yogurt. No added sugar. Keep chilled." },
 
   // Personal Care
   { id: "p25", name: "Aloe Vera Face Wash", brand: "PureNest", category: "personal-care", unit: "100 ml", price: 149, mrp: 175, icon: "Droplets", reorderLevel: 5,
@@ -82,8 +82,8 @@ const SEED: Seed[] = [
     description: "Lightweight, non-greasy broad-spectrum sunscreen. PA++++, suitable for oily skin." },
 
   // Household
-  { id: "p28", name: "Lemon Dishwash Gel", brand: "CleanHaus", category: "household", unit: "750 ml", price: 125, mrp: 140, icon: "Utensils", reorderLevel: 6,
-    description: "Concentrated dishwash gel that cuts through grease. A little goes a long way." },
+  { id: "p28", name: "Kitchen Surface Cleaner", brand: "CleanHaus", category: "household", unit: "500 ml", price: 125, mrp: 140, icon: "SprayCan", reorderLevel: 6,
+    description: "Lemon spray that cuts through grease on counters, hobs and tiles. Food-safe once wiped." },
   { id: "p29", name: "Laundry Liquid", brand: "CleanHaus", category: "household", unit: "1 L", price: 225, mrp: 260, icon: "WashingMachine", reorderLevel: 5,
     description: "Works in front-load and top-load machines. Gentle on colours, tough on stains." },
   { id: "p30", name: "Pine Floor Cleaner", brand: "CleanHaus", category: "household", unit: "1 L", price: 119, mrp: 135, icon: "SprayCan", reorderLevel: 6,

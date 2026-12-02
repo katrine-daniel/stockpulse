@@ -15,11 +15,14 @@ export function App() {
   let content;
   let active = page;
   switch (page) {
+    // The shopper app is the landing page; #/shop stays as an alias for old links.
     case "":
-      content = <Home />;
-      break;
     case "shop":
       content = <Shop />;
+      active = "shop";
+      break;
+    case "about":
+      content = <Home />;
       break;
     case "product":
       content = <ProductDetail key={id} id={id ?? ""} />;
@@ -37,7 +40,7 @@ export function App() {
     default:
       content = (
         <div className="mx-auto max-w-3xl px-4 py-16">
-          <EmptyState icon={Compass} title="Page not found" body="That page doesn't exist in this demo." action={<a className={buttonClass("primary")} href={href()}>Go home</a>} />
+          <EmptyState icon={Compass} title="Page not found" body="That page doesn't exist in this demo." action={<a className={buttonClass("primary")} href={href()}>Go to the shop</a>} />
         </div>
       );
   }

@@ -1,389 +1,337 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import { Ban, CircleCheck, FastForward, Footprints, Pause, Play, RotateCcw, Route, ShieldCheck, Smartphone, TriangleAlert, Users } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+import { FastForward, Pause, Play, RotateCcw, ShieldCheck, TriangleAlert } from "lucide-react";
 import { PRODUCTS, productById } from "../data/products.ts";
-import { STORES, storeById } from "../data/stores.ts";
-import { useDemo } from "../state/DemoStore.tsx";
-import { availabilityFor, type StoreAvailability } from "../lib/availability.ts";
-import { cx, km } from "../lib/format.ts";
+import { STORES } from "../data/stores.ts";
+import { rng } from "../data/seed.ts";
+import { cx } from "../lib/format.ts";
 import { PageHeader } from "../components/Layout.tsx";
-import { Button, Card, ProductImage, SectionTitle, inputClass } from "../components/ui.tsx";
+import { Button, Card, ProductImage, Segmented, inputClass } from "../components/ui.tsx";
 
-type Mode = "with" | "without";
-type Outcome = "waiting" | "bought" | "redirected" | "informed" | "wasted" | "oversold";
+type Mode = "without" | "with";
+type EventKind = "bought" | "redirected" | "wasted" | "retried" | "lost" | "informed";
 
-interface Shopper {
-  id: number;
-  name: string;
-  channel: "online" | "walk-in";
-  qty: number;
-  outcome: Outcome;
-  note?: string;
+interface Params { stores: number; stock: number; shoppers: number; demand: number }
+
+/** State of one scenario after a given number of shoppers. */
+interface Snap {
+  stocks: number[];
+  purchases: number;
+  wasted: number;
+  lost: number;
+  event?: { text: string; kind: EventKind };
 }
-
-interface LogLine { id: number; text: string; outcome: Outcome }
-
-interface Result { mode: Mode; bought: number; turnedAway: number; wasted: number; oversold: number; shoppers: number; stock: number }
 
 const NAMES = ["Aanya", "Rahul", "Simran", "Kunal", "Neha", "Vihaan", "Pooja", "Aditya", "Mehak", "Sahil", "Ritika", "Karan", "Divya", "Yash", "Isha", "Manav", "Tanvi", "Arnav", "Riya", "Om"];
+const PREFERENCE = [0.34, 0.24, 0.18, 0.14, 0.1]; // the first store is the busiest
+const SPEEDS = { slow: 700, normal: 300, fast: 90 } as const;
 
-const OUTCOME_STYLE: Record<Outcome, { dot: string; label: string }> = {
-  waiting: { dot: "bg-neutral-100 text-neutral-400 ring-1 ring-inset ring-neutral-200", label: "Waiting" },
-  bought: { dot: "bg-emerald-500 text-white", label: "Got it" },
-  redirected: { dot: "bg-violet-500 text-white", label: "Sent to another store" },
-  informed: { dot: "bg-sky-500 text-white", label: "Told before leaving" },
-  wasted: { dot: "bg-amber-500 text-white", label: "Wasted trip" },
-  oversold: { dot: "bg-rose-500 text-white", label: "Oversold, cancelled" },
-};
+/**
+ * Runs the same crowd through both scenarios, so the only difference is what shoppers can see.
+ * Without StockPulse they trust last night's count: they travel to their usual store, and if the
+ * shelf is empty half of them try one more store. With StockPulse they see live counts and go
+ * straight to a store that has it, or stay home if none does.
+ */
+function simulate(p: Params): Record<Mode, Snap[]> {
+  const rand = rng(p.stores * 1009 + p.stock * 37 + p.shoppers * 7 + p.demand);
+  const weights = PREFERENCE.slice(0, p.stores);
+  const total = weights.reduce((a, b) => a + b, 0);
+  const crowd = Array.from({ length: p.shoppers }, (_, i) => {
+    let r = rand() * total, pref = 0;
+    while (pref < p.stores - 1 && r > weights[pref]) r -= weights[pref++];
+    return { name: NAMES[i % NAMES.length], pref, retries: rand() < 0.5 };
+  });
+  const area = (i: number) => STORES[i].area;
+  const d = p.demand;
 
-const SPEEDS = { slow: 900, normal: 450, fast: 150 } as const;
-
-function makeShoppers(n: number, qty: number): Shopper[] {
-  return Array.from({ length: n }, (_, i) => ({
-    id: i,
-    name: NAMES[i % NAMES.length] + (i >= NAMES.length ? ` ${Math.floor(i / NAMES.length) + 1}` : ""),
-    channel: i % 3 === 0 ? "online" : "walk-in",
-    qty,
-    outcome: "waiting",
-  }));
+  const run = (mode: Mode): Snap[] => {
+    let s: Snap = { stocks: Array(p.stores).fill(p.stock), purchases: 0, wasted: 0, lost: 0 };
+    const out = [s];
+    for (const c of crowd) {
+      const stocks = [...s.stocks];
+      let { purchases, wasted, lost } = s;
+      let event: Snap["event"];
+      if (stocks[c.pref] >= d) {
+        stocks[c.pref] -= d;
+        purchases++;
+        event = { kind: "bought", text: `${c.name} bought ${d} at ${area(c.pref)}` };
+      } else if (mode === "with") {
+        const alt = [...Array(p.stores).keys()].map((k) => (c.pref + k) % p.stores).find((k) => stocks[k] >= d);
+        if (alt !== undefined) {
+          stocks[alt] -= d;
+          purchases++;
+          event = { kind: "redirected", text: `${c.name} saw ${area(c.pref)} was empty and went to ${area(alt)} instead` };
+        } else {
+          lost++;
+          event = { kind: "informed", text: `${c.name} saw it's sold out everywhere and stayed home` };
+        }
+      } else {
+        wasted++;
+        const next = (c.pref + 1) % p.stores;
+        if (c.retries && p.stores > 1) {
+          if (stocks[next] >= d) {
+            stocks[next] -= d;
+            purchases++;
+            event = { kind: "retried", text: `${c.name} found ${area(c.pref)} empty, then drove to ${area(next)} and got it` };
+          } else {
+            wasted++;
+            lost++;
+            event = { kind: "wasted", text: `${c.name} found ${area(c.pref)} and ${area(next)} both empty` };
+          }
+        } else {
+          lost++;
+          event = { kind: "wasted", text: `${c.name} drove to ${area(c.pref)}. The app said in stock; the shelf was empty` };
+        }
+      }
+      s = { stocks, purchases, wasted, lost, event };
+      out.push(s);
+    }
+    return out;
+  };
+  return { without: run("without"), with: run("with") };
 }
 
-export function Simulator() {
-  const { data, locality } = useDemo();
-  const [productId, setProductId] = useState("p13");
-  const [storeId, setStoreId] = useState("s3");
-  const [initial, setInitial] = useState(6);
-  const [count, setCount] = useState(18);
-  const [unitsEach, setUnitsEach] = useState(1);
-  const [mode, setMode] = useState<Mode>("with");
-  const [speed, setSpeed] = useState<keyof typeof SPEEDS>("normal");
+const KIND_DOT: Record<EventKind, string> = {
+  bought: "bg-teal-500", redirected: "bg-brand-600", retried: "bg-amber-400", wasted: "bg-rose-500", lost: "bg-rose-500", informed: "bg-slate-400",
+};
 
-  const [shoppers, setShoppers] = useState<Shopper[]>(() => makeShoppers(18, 1));
-  const [stock, setStock] = useState(6);
-  const [cursor, setCursor] = useState(0);
-  const [running, setRunning] = useState(false);
-  const [log, setLog] = useState<LogLine[]>([]);
-  const [results, setResults] = useState<Partial<Record<Mode, Result>>>({});
+function Lane({ mode, snaps, t, params, shoppers }: { mode: Mode; snaps: Snap[]; t: number; params: Params; shoppers: number }) {
+  const s = snaps[t];
+  const done = Math.max(1, t);
+  const stockoutRate = t ? Math.round((s.lost / done) * 100) : 0;
+  const available = s.stocks.filter((x) => x >= params.demand).length;
+  const recent = snaps.slice(Math.max(1, t - 3), t + 1).reverse();
+  const good = mode === "with";
 
-  const product = productById(productId)!;
-  const store = storeById(storeId);
-  const done = cursor >= shoppers.length;
-  const started = cursor > 0;
+  return (
+    <Card className="flex min-w-0 flex-col">
+      <div className={cx("flex items-center gap-2 rounded-t-xl border-b px-5 py-3", good ? "border-brand-100 bg-brand-50" : "border-slate-100 bg-slate-50")}>
+        {good ? <ShieldCheck className="size-4 text-brand-700" /> : <TriangleAlert className="size-4 text-amber-600" />}
+        <h2 className="text-sm font-bold">{good ? "With StockPulse" : "Without StockPulse"}</h2>
+        <span className="ml-auto text-xs text-slate-500">{good ? "Live counts" : "App shows last night's count"}</span>
+      </div>
 
-  // Other stores that really have this product, from the shared demo data.
-  const alternatives = useMemo(
-    () => availabilityFor(productId, data, locality).filter((a) => a.store.id !== storeId && a.qty > 0),
-    [productId, storeId, data, locality],
+      <dl className="grid grid-cols-2 gap-px bg-slate-100 sm:grid-cols-4 [&>div]:bg-white">
+        <Metric label="Purchases" value={s.purchases} tone="teal" />
+        <Metric label="Wasted visits" value={s.wasted} tone={s.wasted ? "rose" : "neutral"} />
+        <Metric label="Stockout rate" value={`${stockoutRate}%`} tone={stockoutRate > 25 ? "rose" : "neutral"} />
+        <Metric label="Stores with stock" value={`${available}/${params.stores}`} tone="neutral" />
+      </dl>
+
+      <div className="space-y-2.5 px-5 py-4">
+        {s.stocks.map((q, i) => {
+          const pct = params.stock ? (q / params.stock) * 100 : 0;
+          return (
+            <div key={i} className="grid grid-cols-[8.5rem_1fr_2.5rem] items-center gap-3 text-sm">
+              <span className="truncate text-slate-600">{STORES[i].area}</span>
+              <div className="h-2.5 rounded-sm bg-slate-100">
+                <div
+                  className={cx("h-2.5 rounded-sm transition-[width] duration-300", q === 0 ? "bg-transparent" : pct <= 30 ? "bg-amber-400" : "bg-teal-500")}
+                  style={{ width: `${pct}%` }}
+                />
+              </div>
+              <span className={cx("text-right tabular-nums", q === 0 ? "font-medium text-rose-600" : "text-slate-700")}>{q}</span>
+            </div>
+          );
+        })}
+      </div>
+
+      <div className="mt-auto border-t border-slate-100 px-5 py-3">
+        {t === 0 ? (
+          <p className="text-sm text-slate-400">Waiting for the first of {shoppers} shoppers…</p>
+        ) : (
+          <ul className="space-y-1.5">
+            {recent.map((r, i) =>
+              r.event ? (
+                <li key={t - i} className={cx("flex items-start gap-2 text-sm", i === 0 ? "text-slate-800" : "text-slate-400")}>
+                  <span className={cx("mt-1.5 size-2 shrink-0 rounded-full", KIND_DOT[r.event.kind], i > 0 && "opacity-50")} />
+                  <span className="min-w-0">{r.event.text}</span>
+                </li>
+              ) : null,
+            )}
+          </ul>
+        )}
+      </div>
+    </Card>
   );
+}
 
-  const reset = (opts?: { initial?: number; count?: number; units?: number }) => {
-    const fresh = makeShoppers(opts?.count ?? count, opts?.units ?? unitsEach);
-    const start = opts?.initial ?? initial;
+function Metric({ label, value, tone }: { label: string; value: string | number; tone: "teal" | "rose" | "neutral" }) {
+  return (
+    <div className="px-5 py-3">
+      <dt className="text-xs text-slate-500">{label}</dt>
+      <dd className={cx("mt-0.5 font-display text-xl font-bold tabular-nums", tone === "teal" ? "text-teal-700" : tone === "rose" ? "text-rose-600" : "text-slate-900")}>{value}</dd>
+    </div>
+  );
+}
+
+/** Two lines over the run: one per scenario. The x axis is the whole crowd so the chart doesn't rescale. */
+function CompareChart({ a, b, t, n, label }: { a: number[]; b: number[]; t: number; n: number; label: string }) {
+  const W = 640, H = 200, L = 34, R = 10, T = 10, B = 26;
+  const max = Math.max(4, ...a, ...b);
+  const top = Math.ceil(max / 4) * 4;
+  const x = (i: number) => L + ((W - L - R) * i) / Math.max(1, n);
+  const y = (v: number) => T + (H - T - B) * (1 - v / top);
+  const path = (s: number[]) => s.slice(0, t + 1).map((v, i) => `${i ? "L" : "M"}${x(i).toFixed(1)},${y(v).toFixed(1)}`).join("");
+  const ticks = [0, top / 4, top / 2, (3 * top) / 4, top];
+  return (
+    <svg viewBox={`0 0 ${W} ${H}`} className="w-full" role="img" aria-label={`${label} over the run, with and without StockPulse`}>
+      {ticks.map((v) => (
+        <g key={v}>
+          <line x1={L} x2={W - R} y1={y(v)} y2={y(v)} className="stroke-slate-200" strokeDasharray={v ? "3 4" : undefined} />
+          <text x={L - 6} y={y(v) + 4} textAnchor="end" className="fill-slate-400 text-[11px] tabular-nums">{v}</text>
+        </g>
+      ))}
+      <text x={L} y={H - 6} className="fill-slate-400 text-[11px]">First shopper</text>
+      <text x={W - R} y={H - 6} textAnchor="end" className="fill-slate-400 text-[11px]">Shopper {n}</text>
+      <path d={path(a)} fill="none" className="stroke-rose-500" strokeWidth={2.25} strokeLinejoin="round" />
+      <path d={path(b)} fill="none" className="stroke-brand-700" strokeWidth={2.25} strokeLinejoin="round" />
+      {t > 0 && (
+        <>
+          <circle cx={x(t)} cy={y(a[t])} r={3.5} className="fill-rose-500" />
+          <circle cx={x(t)} cy={y(b[t])} r={3.5} className="fill-brand-700" />
+        </>
+      )}
+    </svg>
+  );
+}
+
+function Slider({ id, label, value, min, max, onChange, disabled, hint }: { id: string; label: string; value: number; min: number; max: number; onChange: (v: number) => void; disabled?: boolean; hint?: string }) {
+  return (
+    <div>
+      <label htmlFor={id} className="flex justify-between text-sm font-medium text-slate-700">
+        {label} <span className="tabular-nums text-brand-700">{value}</span>
+      </label>
+      <input id={id} type="range" min={min} max={max} value={value} disabled={disabled} onChange={(e) => onChange(Number(e.target.value))} className="mt-2 h-6 w-full accent-brand-700" />
+      {hint && <p className="text-xs text-slate-400">{hint}</p>}
+    </div>
+  );
+}
+
+type ChartMetric = "wasted" | "purchases" | "lost";
+
+export function Simulator() {
+  const [productId, setProductId] = useState("p13");
+  const [params, setParams] = useState<Params>({ stores: 3, stock: 12, shoppers: 36, demand: 1 });
+  const [speed, setSpeed] = useState<keyof typeof SPEEDS>("normal");
+  const [t, setT] = useState(0);
+  const [running, setRunning] = useState(false);
+  const [metric, setMetric] = useState<ChartMetric>("wasted");
+
+  const sim = useMemo(() => simulate(params), [params]);
+  const n = params.shoppers;
+  const done = t >= n;
+  const product = productById(productId)!;
+
+  const set = (patch: Partial<Params>) => {
     setRunning(false);
-    setShoppers(fresh);
-    setStock(start);
-    setCursor(0);
-    setLog([]);
-    live.current = { ...live.current, stock: start, cursor: 0, shoppers: fresh, log: [] };
-  };
-
-  // Latest values for the interval callback, which would otherwise see the state from when it started.
-  const live = useRef({ stock, cursor, shoppers, log, mode, alternatives, area: store.area });
-  live.current = { stock, cursor, shoppers, log, mode, alternatives, area: store.area };
-
-  /** Advances `n` shoppers (Infinity = all remaining) and commits the result in one state update. */
-  const advance = (n: number) => {
-    let { stock: s, cursor: i, shoppers: list, log: lines } = live.current;
-    const { mode: m, alternatives: alts, area } = live.current;
-    list = [...list];
-    for (let k = 0; k < n && i < list.length; k++, i++) {
-      const r = decide(list[i], s, m, alts, area, i);
-      s = r.stock;
-      list[i] = { ...list[i], outcome: r.outcome, note: r.note };
-      lines = [{ id: i, text: r.note, outcome: r.outcome }, ...lines].slice(0, 40);
-    }
-    live.current = { ...live.current, stock: s, cursor: i, shoppers: list, log: lines };
-    setStock(s);
-    setShoppers(list);
-    setCursor(i);
-    setLog(lines);
-    return i < list.length;
+    setT(0);
+    setParams((p) => ({ ...p, ...patch }));
   };
 
   useEffect(() => {
     if (!running) return;
-    const t = setInterval(() => {
-      if (!advance(1)) setRunning(false);
-    }, SPEEDS[speed]);
-    return () => clearInterval(t);
-  }, [running, speed]);
-
-  // Record the result for the comparison table when a run finishes.
-  const counts = useMemo(() => {
-    const c = { bought: 0, redirected: 0, informed: 0, wasted: 0, oversold: 0 };
-    for (const s of shoppers) if (s.outcome !== "waiting") c[s.outcome]++;
-    return c;
-  }, [shoppers]);
+    const id = setInterval(() => setT((x) => Math.min(n, x + 1)), SPEEDS[speed]);
+    return () => clearInterval(id);
+  }, [running, speed, n]);
 
   useEffect(() => {
-    if (!done || !started) return;
-    setResults((r) => ({
-      ...r,
-      [mode]: { mode, bought: counts.bought, turnedAway: counts.redirected + counts.informed, wasted: counts.wasted, oversold: counts.oversold, shoppers: shoppers.length, stock: initial },
-    }));
-  }, [done, started]);
+    if (done) setRunning(false);
+  }, [done]);
 
-  const runAll = () => {
-    setRunning(false);
-    advance(Infinity);
-  };
-
-  const shownStock = mode === "with" ? stock : initial;
-  const maxUnits = Math.max(initial, 1);
+  const series = (mode: Mode) => sim[mode].map((s) => s[metric]);
+  const w = sim.without[t], s = sim.with[t];
+  const totalUnits = params.stores * params.stock;
 
   return (
-    <div className="mx-auto max-w-7xl px-4 py-8 sm:px-6">
+    <div className="mx-auto max-w-7xl space-y-6 px-4 py-8 sm:px-6">
       <PageHeader
         eyebrow="Simulator"
-        title="What happens when the last units go"
-        sub="A crowd of shoppers wants the same item. Compare a store that shows yesterday's stock count with one that shows the live count."
+        title="What happens when the shelf runs out"
+        sub="The same crowd shops twice: once trusting last night's stock count, once with live counts. Change the setup and watch the difference."
       />
 
-      <div className="mt-6 grid gap-3 md:grid-cols-2">
-        <button
-          onClick={() => { setMode("without"); reset(); }}
-          aria-pressed={mode === "without"}
-          className={cx("flex items-start gap-3 rounded-2xl border p-4 text-left transition-colors", mode === "without" ? "border-amber-300 bg-amber-50/60 ring-1 ring-amber-300" : "border-neutral-200 bg-white hover:bg-neutral-50")}
-        >
-          <TriangleAlert className={cx("mt-0.5 size-5 shrink-0", mode === "without" ? "text-amber-600" : "text-neutral-400")} />
-          <div>
-            <p className="font-semibold text-neutral-900">Without StockPulse</p>
-            <p className="mt-0.5 text-sm text-neutral-600">The app shows last night's count. Shoppers keep coming after the shelf is empty.</p>
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-[300px_minmax(0,1fr)]">
+        <Card className="h-fit p-5 lg:sticky lg:top-20">
+          <div className="flex items-center gap-3">
+            <ProductImage product={product} size="sm" />
+            <select id="sim-product" aria-label="Product" className={inputClass} value={productId} onChange={(e) => setProductId(e.target.value)}>
+              {PRODUCTS.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+            </select>
           </div>
-        </button>
-        <button
-          onClick={() => { setMode("with"); reset(); }}
-          aria-pressed={mode === "with"}
-          className={cx("flex items-start gap-3 rounded-2xl border p-4 text-left transition-colors", mode === "with" ? "border-violet-300 bg-violet-50/60 ring-1 ring-violet-300" : "border-neutral-200 bg-white hover:bg-neutral-50")}
-        >
-          <ShieldCheck className={cx("mt-0.5 size-5 shrink-0", mode === "with" ? "text-violet-600" : "text-neutral-400")} />
-          <div>
-            <p className="font-semibold text-neutral-900">With StockPulse</p>
-            <p className="mt-0.5 text-sm text-neutral-600">Each purchase updates the live count. Once it hits zero, shoppers are told before they leave.</p>
-          </div>
-        </button>
-      </div>
-
-      <div className="mt-4 grid gap-4 lg:grid-cols-[320px_minmax(0,1fr)]">
-        <Card className="h-fit p-5">
-          <SectionTitle title="Setup" />
-          <div className="mt-4 space-y-4">
+          <div className="mt-5 space-y-4">
+            <Slider id="sim-stores" label="Stores" value={params.stores} min={1} max={5} onChange={(v) => set({ stores: v })} />
+            <Slider id="sim-stock" label="Starting stock per store" value={params.stock} min={0} max={30} onChange={(v) => set({ stock: v })} />
+            <Slider id="sim-shoppers" label="Shoppers" value={params.shoppers} min={10} max={80} onChange={(v) => set({ shoppers: v })} />
+            <Slider id="sim-demand" label="Units each shopper wants" value={params.demand} min={1} max={3} onChange={(v) => set({ demand: v })}
+              hint={`Demand ${n * params.demand} units vs ${totalUnits} on shelves`} />
             <div>
-              <label htmlFor="sim-product" className="text-sm font-medium text-neutral-700">Product</label>
-              <select id="sim-product" className={cx(inputClass, "mt-1.5")} value={productId} disabled={running}
-                onChange={(e) => { setProductId(e.target.value); reset(); }}>
-                {PRODUCTS.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
-              </select>
-            </div>
-            <div>
-              <label htmlFor="sim-store" className="text-sm font-medium text-neutral-700">Store</label>
-              <select id="sim-store" className={cx(inputClass, "mt-1.5")} value={storeId} disabled={running}
-                onChange={(e) => { setStoreId(e.target.value); reset(); }}>
-                {STORES.map((s) => <option key={s.id} value={s.id}>{s.name} · {s.area}</option>)}
-              </select>
-            </div>
-            <Slider id="sim-stock" label="Starting stock" value={initial} min={0} max={30} disabled={running}
-              onChange={(v) => { setInitial(v); reset({ initial: v }); }} />
-            <Slider id="sim-shoppers" label="Shoppers" value={count} min={5} max={40} disabled={running}
-              onChange={(v) => { setCount(v); reset({ count: v }); }} />
-            <Slider id="sim-units" label="Units each shopper wants" value={unitsEach} min={1} max={3} disabled={running}
-              onChange={(v) => { setUnitsEach(v); reset({ units: v }); }} />
-            <div>
-              <p className="text-sm font-medium text-neutral-700">Speed</p>
-              <div className="mt-1.5 inline-flex rounded-xl bg-neutral-100 p-1" role="radiogroup" aria-label="Speed">
-                {(Object.keys(SPEEDS) as (keyof typeof SPEEDS)[]).map((k) => (
-                  <button key={k} role="radio" aria-checked={speed === k} onClick={() => setSpeed(k)}
-                    className={cx("h-8 rounded-lg px-3 text-[13px] font-medium capitalize", speed === k ? "bg-white text-neutral-900 shadow-sm" : "text-neutral-500")}>
-                    {k}
-                  </button>
-                ))}
+              <p className="text-sm font-medium text-slate-700">Speed</p>
+              <div className="mt-1.5">
+                <Segmented label="Speed" value={speed} onChange={setSpeed} options={[{ value: "slow", label: "Slow" }, { value: "normal", label: "Normal" }, { value: "fast", label: "Fast" }]} />
               </div>
             </div>
           </div>
-          <div className="mt-5 grid grid-cols-2 gap-2 border-t border-neutral-100 pt-4">
+          <div className="mt-5 grid grid-cols-2 gap-2 border-t border-slate-100 pt-4">
             {running ? (
               <Button onClick={() => setRunning(false)}><Pause className="size-4" /> Pause</Button>
             ) : (
-              <Button onClick={() => { if (done) reset(); setRunning(true); }}>
-                <Play className="size-4" /> {done ? "Run again" : started ? "Resume" : "Start"}
+              <Button onClick={() => { if (done) setT(0); setRunning(true); }}>
+                <Play className="size-4" /> {done ? "Replay" : t ? "Resume" : "Run"}
               </Button>
             )}
-            <Button variant="secondary" onClick={runAll} disabled={done}><FastForward className="size-4" /> Skip to end</Button>
-            <Button variant="ghost" className="col-span-2" onClick={() => reset()} disabled={!started && !running}><RotateCcw className="size-4" /> Reset run</Button>
+            <Button variant="secondary" onClick={() => { setRunning(false); setT(n); }} disabled={done}><FastForward className="size-4" /> Skip to end</Button>
+            <Button variant="ghost" className="col-span-2" onClick={() => { setRunning(false); setT(0); }} disabled={t === 0}><RotateCcw className="size-4" /> Reset run</Button>
           </div>
-          <p className="mt-3 text-xs text-neutral-400">Sandbox only. It doesn't change the store data used by the shopper app.</p>
+          <p className="mt-3 text-xs text-slate-400">Sandbox only. It doesn't change the store data in the shopper app.</p>
         </Card>
 
-        <div className="min-w-0 space-y-4">
-          <Card className="p-5">
-            <div className="flex flex-wrap items-center gap-4">
-              <ProductImage product={product} size="sm" />
-              <div className="min-w-0 flex-1">
-                <p className="font-semibold text-neutral-900">{product.name}</p>
-                <p className="text-sm text-neutral-500">{store.name} · {store.area}</p>
-              </div>
-              <div className="grid grid-cols-2 gap-6 text-right">
-                <div>
-                  <p className="text-xs text-neutral-500">On the shelf</p>
-                  <p className={cx("font-display text-3xl font-bold tabular-nums", stock === 0 ? "text-rose-600" : "text-neutral-900")}>{stock}</p>
-                </div>
-                <div>
-                  <p className="text-xs text-neutral-500">App shows</p>
-                  <p className={cx("font-display text-3xl font-bold tabular-nums", mode === "without" && shownStock !== stock ? "text-amber-600" : "text-violet-700")}>{shownStock}</p>
-                </div>
-              </div>
+        <div className="min-w-0 space-y-6">
+          <div>
+            <div className="flex items-center justify-between text-sm">
+              <span className="font-medium text-slate-700">Shopper {t} of {n}</span>
+              <span className="text-slate-500">{product.name} · {params.stores} {params.stores === 1 ? "store" : "stores"} · {params.stock} each</span>
             </div>
-            <div className="mt-4 flex flex-wrap gap-1" aria-label={`${stock} of ${initial} units left`}>
-              {Array.from({ length: maxUnits }, (_, i) => (
-                <span key={i} className={cx("h-3 w-5 rounded-sm transition-colors duration-300", i < stock ? "bg-violet-500" : "bg-neutral-200")} />
-              ))}
+            <div className="mt-2 h-1.5 rounded-full bg-slate-200">
+              <div className="h-1.5 rounded-full bg-brand-700 transition-[width] duration-200" style={{ width: `${(t / n) * 100}%` }} />
             </div>
-            <p className={cx("mt-3 flex items-center gap-2 text-sm", mode === "with" ? "text-violet-700" : "text-amber-700")}>
-              {mode === "with" ? <ShieldCheck className="size-4" /> : <TriangleAlert className="size-4" />}
-              {mode === "with"
-                ? "Live count: every purchase is subtracted in one step, so nobody can buy what isn't there."
-                : `Stale count: the app was last synced at 9 PM yesterday and still says ${initial} in stock.`}
-            </p>
-          </Card>
+          </div>
 
-          <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
-            <Metric icon={CircleCheck} label="Got the item" value={counts.bought} tone="emerald" />
-            <Metric icon={Smartphone} label="Told before leaving" value={counts.redirected + counts.informed} tone="violet" sub={counts.redirected ? `${counts.redirected} sent to another store` : undefined} />
-            <Metric icon={Footprints} label="Wasted trips" value={counts.wasted} tone="amber" />
-            <Metric icon={Ban} label="Oversold orders" value={counts.oversold} tone="rose" />
+          <div className="grid grid-cols-1 gap-6 xl:grid-cols-2">
+            <Lane mode="without" snaps={sim.without} t={t} params={params} shoppers={n} />
+            <Lane mode="with" snaps={sim.with} t={t} params={params} shoppers={n} />
           </div>
 
           <Card className="p-5">
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <SectionTitle title="Shoppers" sub={`${cursor} of ${shoppers.length} have tried · every third shopper orders online`} />
-              <Users className="size-5 text-neutral-300" />
+              <div>
+                <h2 className="text-base font-bold">Over the run</h2>
+                <div className="mt-1 flex gap-4 text-xs text-slate-500">
+                  <span className="inline-flex items-center gap-1.5"><span className="h-0.5 w-4 rounded bg-rose-500" />Without StockPulse</span>
+                  <span className="inline-flex items-center gap-1.5"><span className="h-0.5 w-4 rounded bg-brand-700" />With StockPulse</span>
+                </div>
+              </div>
+              <Segmented
+                label="Chart metric"
+                value={metric}
+                onChange={setMetric}
+                options={[{ value: "wasted", label: "Wasted visits" }, { value: "purchases", label: "Purchases" }, { value: "lost", label: "Missed out" }]}
+              />
             </div>
-            <ol className="mt-4 grid grid-cols-[repeat(auto-fill,minmax(2.5rem,1fr))] gap-2">
-              {shoppers.map((s, i) => (
-                <li key={s.id} title={s.note ?? `${s.name} · ${s.channel}`}
-                  className={cx("relative grid aspect-square place-items-center rounded-full text-[13px] font-semibold transition-all duration-300", OUTCOME_STYLE[s.outcome].dot, i === cursor && running && "ring-2 ring-violet-400 ring-offset-2")}>
-                  {s.name[0]}
-                  {s.channel === "online" && <Smartphone className="absolute -right-0.5 -top-0.5 size-3.5 rounded-full bg-white p-0.5 text-neutral-500 shadow-sm" />}
-                </li>
-              ))}
-            </ol>
-            <div className="mt-4 flex flex-wrap gap-x-4 gap-y-1.5 text-xs text-neutral-500">
-              {(Object.keys(OUTCOME_STYLE) as Outcome[]).filter((o) => o !== "waiting").map((o) => (
-                <span key={o} className="inline-flex items-center gap-1.5"><span className={cx("size-2.5 rounded-full", OUTCOME_STYLE[o].dot)} />{OUTCOME_STYLE[o].label}</span>
-              ))}
-            </div>
+            <div className="mt-4"><CompareChart a={series("without")} b={series("with")} t={t} n={n} label={metric} /></div>
           </Card>
 
-          <div className="grid gap-4 xl:grid-cols-2">
-            <Card className="p-5">
-              <SectionTitle title="Event log" />
-              {log.length === 0 ? (
-                <p className="mt-6 text-center text-sm text-neutral-500">Press Start to send the first shopper.</p>
-              ) : (
-                <ul className="mt-3 max-h-72 space-y-1.5 overflow-y-auto pr-1 text-sm">
-                  {log.map((l) => (
-                    <li key={l.id} className="flex items-start gap-2">
-                      <span className={cx("mt-1.5 size-2 shrink-0 rounded-full", OUTCOME_STYLE[l.outcome].dot)} />
-                      <span className="text-neutral-700">{l.text}</span>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </Card>
-
-            <Card className="p-5">
-              <SectionTitle title="Compare the two" sub="Run both modes to fill in the table" />
-              <table className="mt-4 w-full text-sm">
-                <thead>
-                  <tr className="text-left text-xs uppercase tracking-wide text-neutral-500">
-                    <th className="pb-2 font-medium" />
-                    <th className="pb-2 text-right font-medium">Without</th>
-                    <th className="pb-2 text-right font-medium text-violet-700">With StockPulse</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-neutral-100">
-                  {([
-                    ["Got the item", "bought"],
-                    ["Told before leaving", "turnedAway"],
-                    ["Wasted trips", "wasted"],
-                    ["Oversold orders", "oversold"],
-                  ] as const).map(([label, k]) => (
-                    <tr key={k}>
-                      <td className="py-2 text-neutral-600">{label}</td>
-                      <td className="py-2 text-right font-semibold tabular-nums">{results.without ? results.without[k] : "–"}</td>
-                      <td className="py-2 text-right font-semibold tabular-nums text-violet-700">{results.with ? results.with[k] : "–"}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-              {results.with && results.without ? (
-                <p className="mt-4 rounded-xl bg-violet-50 p-3 text-sm text-violet-900">
-                  Same stock, same crowd. With live counts, <strong>{results.without.wasted + results.without.oversold}</strong> bad experiences
-                  became <strong>{results.with.wasted + results.with.oversold}</strong>, and {results.with.turnedAway} shoppers found out before leaving home.
-                </p>
-              ) : (
-                <p className="mt-4 text-sm text-neutral-500">
-                  <Route className="mr-1 inline size-4 text-neutral-400" />
-                  Finished: {results.without ? "Without ✓" : "Without –"} · {results.with ? "With ✓" : "With –"}
-                </p>
-              )}
-            </Card>
-          </div>
+          {done && (
+            <div className="rounded-xl border border-teal-200 bg-teal-50 p-5">
+              <p className="font-semibold text-teal-900">Same stock, same {n} shoppers</p>
+              <p className="mt-1 text-sm text-teal-900/80">
+                Live counts turned <strong>{w.wasted}</strong> wasted store {w.wasted === 1 ? "visit" : "visits"} into <strong>{s.wasted}</strong>
+                {s.purchases > w.purchases && <>, and <strong>{s.purchases - w.purchases}</strong> more shoppers got the item because they were sent to a store that still had it</>}
+                . {s.lost > 0 ? `${s.lost} shoppers still missed out, but they found out before leaving home.` : "Nobody left empty-handed."}
+              </p>
+            </div>
+          )}
         </div>
       </div>
     </div>
-  );
-}
-
-/**
- * One shopper's turn. With StockPulse the shopper sees the live count; without it they trust
- * last night's number, so after the shelf empties they either travel for nothing or place an
- * online order the store can't fill.
- */
-function decide(sh: Shopper, stock: number, mode: Mode, alts: StoreAvailability[], area: string, i: number): { outcome: Outcome; note: string; stock: number } {
-  if (stock >= sh.qty) {
-    const left = stock - sh.qty;
-    return { outcome: "bought", stock: left, note: `${sh.name} ${mode === "with" ? "reserved" : "bought"} ${sh.qty} (${left} left)` };
-  }
-  if (mode === "with") {
-    const alt = alts.length ? alts[i % alts.length] : undefined;
-    return alt
-      ? { outcome: "redirected", stock, note: `${sh.name} saw it's sold out and was sent to ${alt.store.name} (${km(alt.distance)})` }
-      : { outcome: "informed", stock, note: `${sh.name} saw it's sold out everywhere and set a back-in-stock alert` };
-  }
-  return sh.channel === "online"
-    ? { outcome: "oversold", stock, note: `${sh.name}'s online order was accepted, then cancelled. The shelf was already empty` }
-    : { outcome: "wasted", stock, note: `${sh.name} drove to ${area} because the app said "in stock". Shelf empty` };
-}
-
-function Slider({ id, label, value, min, max, onChange, disabled }: { id: string; label: string; value: number; min: number; max: number; onChange: (v: number) => void; disabled?: boolean }) {
-  return (
-    <div>
-      <label htmlFor={id} className="flex justify-between text-sm font-medium text-neutral-700">
-        {label} <span className="tabular-nums text-violet-700">{value}</span>
-      </label>
-      <input id={id} type="range" min={min} max={max} value={value} disabled={disabled} onChange={(e) => onChange(Number(e.target.value))} className="mt-2 w-full accent-violet-600" />
-    </div>
-  );
-}
-
-function Metric({ icon: Icon, label, value, tone, sub }: { icon: typeof Ban; label: string; value: number; tone: "emerald" | "violet" | "amber" | "rose"; sub?: string }) {
-  const t = { emerald: "text-emerald-600 bg-emerald-50", violet: "text-violet-600 bg-violet-50", amber: "text-amber-600 bg-amber-50", rose: "text-rose-600 bg-rose-50" }[tone];
-  return (
-    <Card className="p-4">
-      <span className={cx("grid size-8 place-items-center rounded-lg", t)}><Icon className="size-4" /></span>
-      <p className="mt-3 font-display text-2xl font-bold tabular-nums">{value}</p>
-      <p className="text-[13px] text-neutral-500">{label}</p>
-      {sub && <p className="mt-0.5 text-xs text-neutral-400">{sub}</p>}
-    </Card>
   );
 }

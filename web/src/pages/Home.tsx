@@ -1,4 +1,4 @@
-import { ArrowRight, BellRing, FlaskConical, LayoutDashboard, MapPin, PackageCheck, Search, ShoppingBag, Store as StoreIcon } from "lucide-react";
+import { ArrowRight, Database, FlaskConical, LayoutDashboard, Lock, Radio, Search, Server } from "lucide-react";
 import { PRODUCTS, productById } from "../data/products.ts";
 import { STORES } from "../data/stores.ts";
 import { invKey } from "../data/seed.ts";
@@ -13,69 +13,48 @@ function LivePreview() {
   const product = productById("p10")!;
   const rows = availabilityFor(product.id, data, locality);
   return (
-    <Card className="overflow-hidden shadow-xl shadow-violet-900/5">
-      <div className="flex items-center gap-2 border-b border-neutral-100 px-4 py-3">
-        <Search className="size-4 text-neutral-400" />
-        <span className="text-sm text-neutral-800">eggs</span>
-        <span className="ml-auto inline-flex items-center gap-1 text-xs text-neutral-500">
-          <MapPin className="size-3.5" /> {locality.name}
-        </span>
-      </div>
-      <div className="flex items-center gap-3 px-4 pt-4">
+    <Card className="overflow-hidden">
+      <div className="flex items-center gap-3 border-b border-slate-100 p-4">
         <ProductImage product={product} size="sm" />
         <div className="min-w-0">
-          <p className="font-semibold text-neutral-900">{product.name}</p>
-          <p className="text-sm text-neutral-500">{product.brand} · {product.unit}</p>
+          <p className="font-semibold text-slate-900">{product.name}</p>
+          <p className="text-sm text-slate-500">Near {locality.name} · live</p>
         </div>
       </div>
-      <ul className="divide-y divide-neutral-100 px-4 py-2">
+      <ul className="divide-y divide-slate-100 px-4">
         {rows.map((r) => (
           <li key={r.store.id} className="flex items-center gap-3 py-2.5">
             <div className="min-w-0 flex-1">
-              <p className="truncate text-sm font-medium text-neutral-900">{r.store.name}</p>
-              <p className="text-xs text-neutral-500">{km(r.distance)} · updated {timeAgo(r.updatedAt)}</p>
+              <p className="truncate text-sm font-medium text-slate-900">{r.store.name}</p>
+              <p className="text-xs text-slate-500">{km(r.distance)} · updated {timeAgo(r.updatedAt)}</p>
             </div>
             <StockBadge qty={r.qty} reorderLevel={product.reorderLevel} compact />
           </li>
         ))}
       </ul>
-      <div className="border-t border-neutral-100 bg-neutral-50 px-4 py-3">
-        <a href={href("product", product.id)} className="inline-flex items-center gap-1 text-sm font-semibold text-violet-700 hover:text-violet-800">
-          Reserve for pickup <ArrowRight className="size-4" />
-        </a>
-      </div>
     </Card>
   );
 }
 
-const FEATURES = [
-  {
-    key: "shop",
-    icon: ShoppingBag,
-    title: "Shopper app",
-    body: "Search 30 products, see live stock at each nearby store, reserve for pickup, or get an alert when it's back.",
-    cta: "Start shopping",
-  },
-  {
-    key: "retailer",
-    icon: LayoutDashboard,
-    title: "Retailer dashboard",
-    body: "Inventory value, low-stock and out-of-stock lists, quick restocks, orders and movement history for every store.",
-    cta: "Open dashboard",
-  },
-  {
-    key: "simulator",
-    icon: FlaskConical,
-    title: "Stockout simulator",
-    body: "Send a crowd of shoppers after limited stock and compare what happens with and without live availability.",
-    cta: "Run the simulator",
-  },
+const PARTS = [
+  { key: "", icon: Search, title: "Shopper app", body: "Search 30 products, see live stock at each nearby store, reserve for pickup, or set a back-in-stock alert.", cta: "Open the shop" },
+  { key: "retailer", icon: LayoutDashboard, title: "Retailer dashboard", body: "Inventory value, restock alerts, pending pickups, stock movement and a full inventory table for each store.", cta: "Open the dashboard" },
+  { key: "simulator", icon: FlaskConical, title: "Stockout simulator", body: "Send a crowd after limited stock across several stores and compare outcomes with and without live counts.", cta: "Run the simulator" },
 ] as const;
 
 const STEPS = [
-  { icon: StoreIcon, title: "The shelf changes", body: "Every sale, restock and reservation updates the store's count the moment it happens." },
-  { icon: PackageCheck, title: "Stock is held safely", body: "A reservation takes units off the count in one step, so two shoppers can never claim the last item." },
-  { icon: MapPin, title: "Shoppers see the truth", body: "Search shows which nearby store has it right now, before anyone leaves home." },
+  { title: "The shelf changes", body: "Every sale, restock and reservation updates that store's count the moment it happens." },
+  { title: "Stock is held safely", body: "A reservation takes units off the count in a single conditional update, so two shoppers can never claim the last item." },
+  { title: "Shoppers see the truth", body: "Search shows which nearby store has it right now, and how fresh that number is, before anyone travels." },
+];
+
+const STACK = [
+  { icon: Search, name: "React + TypeScript", note: "Shopper app, dashboard and simulator" },
+  { icon: LayoutDashboard, name: "Tailwind CSS", note: "One design system, responsive to phone width" },
+  { icon: Server, name: "Fastify API", note: "Orders, restocks, nearby search" },
+  { icon: Database, name: "SQLite", note: "Atomic stock updates in transactions" },
+  { icon: Radio, name: "Server-Sent Events", note: "Live stock changes pushed to clients" },
+  { icon: Lock, name: "Idempotency keys", note: "Retried orders never double-book" },
 ];
 
 export function Home() {
@@ -86,107 +65,104 @@ export function Home() {
     if (st === "out") out++;
     else if (st === "low") low++;
   }
-  const totalSlots = STORES.length * PRODUCTS.length;
 
   return (
     <>
-      <section className="border-b border-neutral-200/80 bg-white">
-        <div className="mx-auto grid max-w-7xl items-center gap-12 px-4 py-14 sm:px-6 lg:grid-cols-[1.1fr_0.9fr] lg:py-20">
+      <section className="border-b border-slate-200 bg-white">
+        <div className="mx-auto grid max-w-7xl grid-cols-1 items-center gap-10 px-4 py-12 sm:px-6 lg:grid-cols-[1.15fr_0.85fr] lg:py-16">
           <div className="min-w-0">
-            <p className="inline-flex items-center gap-2 rounded-full bg-violet-50 px-3 py-1 text-xs font-semibold text-violet-700 ring-1 ring-inset ring-violet-600/15">
-              <span className="size-1.5 rounded-full bg-violet-600" /> 5 partner stores across Gurgaon
-            </p>
-            <h1 className="mt-5 text-4xl font-extrabold leading-[1.08] text-neutral-950 sm:text-5xl lg:text-[3.4rem]">
-              Know it's on the shelf <span className="text-violet-700">before you leave home.</span>
+            <p className="text-xs font-semibold uppercase tracking-wider text-brand-600">How StockPulse works</p>
+            <h1 className="mt-2 text-3xl font-bold leading-tight sm:text-[2.6rem]">
+              Why do shoppers visit stores only to find items unavailable?
             </h1>
-            <p className="mt-5 max-w-xl text-lg leading-relaxed text-neutral-600">
-              Shoppers keep driving to stores only to find the shelf empty. StockPulse shows live stock at the stores near you, lets you
-              hold an item for pickup, and alerts you when something comes back.
+            <p className="mt-4 max-w-xl text-[17px] leading-relaxed text-slate-600">
+              Store apps often show stock from the last nightly sync. By evening the shelf is empty but the app still says "in stock", so
+              people make wasted trips and online orders get cancelled. StockPulse keeps one live count per store and shows it to shoppers
+              before they leave home.
             </p>
-            <div className="mt-8 flex flex-wrap gap-3">
-              <a href={href("shop")} className={buttonClass("primary", "md", "h-11 px-5")}>
+            <div className="mt-7 flex flex-wrap gap-3">
+              <a href={href()} className={buttonClass("primary", "lg")}>
                 <Search className="size-4" /> Find a product
               </a>
-              <a href={href("retailer")} className={buttonClass("secondary", "md", "h-11 px-5")}>
-                <LayoutDashboard className="size-4" /> Retailer dashboard
+              <a href={href("simulator")} className={buttonClass("secondary", "lg")}>
+                <FlaskConical className="size-4" /> See the problem in the simulator
               </a>
             </div>
-            <dl className="mt-10 grid max-w-lg grid-cols-3 gap-4 border-t border-neutral-200 pt-6">
-              <div>
-                <dt className="text-xs text-neutral-500">Empty shelf slots</dt>
+            <dl className="mt-9 grid max-w-md grid-cols-3 divide-x divide-slate-200 border-y border-slate-200 py-4">
+              <div className="pr-4">
+                <dt className="text-xs text-slate-500">Empty shelf slots</dt>
                 <dd className="mt-1 font-display text-2xl font-bold tabular-nums text-rose-600">{out}</dd>
               </div>
-              <div>
-                <dt className="text-xs text-neutral-500">Running low</dt>
+              <div className="px-4">
+                <dt className="text-xs text-slate-500">Running low</dt>
                 <dd className="mt-1 font-display text-2xl font-bold tabular-nums text-amber-600">{low}</dd>
               </div>
-              <div>
-                <dt className="text-xs text-neutral-500">Slots tracked live</dt>
-                <dd className="mt-1 font-display text-2xl font-bold tabular-nums text-neutral-900">{totalSlots}</dd>
+              <div className="pl-4">
+                <dt className="text-xs text-slate-500">Tracked live</dt>
+                <dd className="mt-1 font-display text-2xl font-bold tabular-nums text-slate-900">{STORES.length * PRODUCTS.length}</dd>
               </div>
             </dl>
-            <p className="mt-2 text-xs text-neutral-400">Live from this demo's data: 5 stores × 30 products.</p>
+            <p className="mt-2 text-xs text-slate-400">From this demo's data right now: 5 stores × 30 products.</p>
           </div>
-          <div className="min-w-0 lg:pl-6">
+          <div className="min-w-0">
             <LivePreview />
           </div>
         </div>
       </section>
 
-      <section className="mx-auto max-w-7xl px-4 py-16 sm:px-6">
-        <h2 className="text-2xl font-extrabold text-neutral-900 sm:text-3xl">Three ways to explore the demo</h2>
-        <p className="mt-2 max-w-2xl text-neutral-500">They share the same data. Change stock in the retailer dashboard and the shopper app updates immediately.</p>
-        <div className="mt-8 grid gap-4 md:grid-cols-3">
-          {FEATURES.map(({ key, icon: Icon, title, body, cta }) => (
-            <a key={key} href={href(key)} className="group flex flex-col rounded-2xl border border-neutral-200/80 bg-white p-6 transition-shadow hover:shadow-lg hover:shadow-neutral-900/5">
-              <span className="grid size-10 place-items-center rounded-xl bg-violet-50 text-violet-700">
-                <Icon className="size-5" />
-              </span>
-              <h3 className="mt-5 text-lg font-bold text-neutral-900">{title}</h3>
-              <p className="mt-2 flex-1 text-sm leading-relaxed text-neutral-600">{body}</p>
-              <span className="mt-5 inline-flex items-center gap-1 text-sm font-semibold text-violet-700">
-                {cta} <ArrowRight className="size-4 transition-transform group-hover:translate-x-0.5" />
-              </span>
-            </a>
+      <section className="mx-auto max-w-7xl px-4 py-14 sm:px-6">
+        <h2 className="text-2xl font-bold">How it works</h2>
+        <ol className="mt-6 grid gap-6 md:grid-cols-3">
+          {STEPS.map((s, i) => (
+            <li key={s.title} className="border-t-2 border-brand-700 pt-4">
+              <p className="text-sm font-semibold text-brand-600">Step {i + 1}</p>
+              <h3 className="mt-1 text-lg font-bold">{s.title}</h3>
+              <p className="mt-1.5 text-sm leading-relaxed text-slate-600">{s.body}</p>
+            </li>
           ))}
-        </div>
+        </ol>
       </section>
 
-      <section className="border-y border-neutral-200/80 bg-white">
-        <div className="mx-auto max-w-7xl px-4 py-16 sm:px-6">
-          <h2 className="text-2xl font-extrabold text-neutral-900 sm:text-3xl">How it works</h2>
-          <ol className="mt-8 grid gap-8 md:grid-cols-3">
-            {STEPS.map(({ icon: Icon, title, body }, i) => (
-              <li key={title} className="relative">
-                <div className="flex items-center gap-3">
-                  <span className="grid size-9 place-items-center rounded-full bg-neutral-900 font-display text-sm font-bold text-white">{i + 1}</span>
-                  <Icon className="size-5 text-violet-600" />
-                </div>
-                <h3 className="mt-4 font-bold text-neutral-900">{title}</h3>
-                <p className="mt-1.5 text-sm leading-relaxed text-neutral-600">{body}</p>
-              </li>
+      <section className="border-y border-slate-200 bg-white">
+        <div className="mx-auto max-w-7xl px-4 py-14 sm:px-6">
+          <h2 className="text-2xl font-bold">Three ways to explore</h2>
+          <p className="mt-1.5 max-w-2xl text-slate-500">They share one data store. Restock an item in the dashboard and the shopper app updates immediately.</p>
+          <div className="mt-6 grid divide-y divide-slate-200 rounded-xl border border-slate-200 md:grid-cols-3 md:divide-x md:divide-y-0">
+            {PARTS.map(({ key, icon: Icon, title, body, cta }) => (
+              <a key={title} href={href(key)} className="group flex flex-col p-6 transition-colors hover:bg-slate-50">
+                <Icon className="size-5 text-brand-600" />
+                <h3 className="mt-4 text-base font-bold">{title}</h3>
+                <p className="mt-1.5 flex-1 text-sm leading-relaxed text-slate-600">{body}</p>
+                <span className="mt-4 inline-flex items-center gap-1 text-sm font-semibold text-brand-700">
+                  {cta} <ArrowRight className="size-4 transition-transform group-hover:translate-x-0.5" />
+                </span>
+              </a>
             ))}
-          </ol>
+          </div>
         </div>
       </section>
 
-      <section className="mx-auto max-w-7xl px-4 py-16 sm:px-6">
-        <Card className="flex flex-col items-start gap-6 p-8 md:flex-row md:items-center md:justify-between">
-          <div className="flex items-start gap-4">
-            <span className="grid size-11 shrink-0 place-items-center rounded-xl bg-violet-600 text-white">
-              <BellRing className="size-5" />
-            </span>
-            <div>
-              <h2 className="text-xl font-bold text-neutral-900">Try the full loop in a minute</h2>
-              <p className="mt-1 max-w-xl text-sm text-neutral-600">
-                Open Greek Yogurt (out everywhere) and tap "Notify me". Then restock it in the retailer dashboard and watch the alert arrive.
-              </p>
-            </div>
-          </div>
-          <a href={href("product", "p08")} className={buttonClass("primary")}>
-            Open Greek Yogurt <ArrowRight className="size-4" />
-          </a>
-        </Card>
+      <section className="mx-auto max-w-7xl px-4 py-14 sm:px-6">
+        <h2 className="text-2xl font-bold">Under the hood</h2>
+        <p className="mt-1.5 max-w-2xl text-slate-500">
+          This demo runs fully in the browser on local data. The repository also has the real API, which passes a test where 500 buyers race for the last 50 units and exactly 50 succeed.
+        </p>
+        <ul className="mt-6 grid gap-x-8 gap-y-5 sm:grid-cols-2 lg:grid-cols-3">
+          {STACK.map(({ icon: Icon, name, note }) => (
+            <li key={name} className="flex gap-3">
+              <span className="grid size-9 shrink-0 place-items-center rounded-lg border border-slate-200 bg-white">
+                <Icon className="size-4 text-slate-600" />
+              </span>
+              <div>
+                <p className="font-semibold text-slate-900">{name}</p>
+                <p className="text-sm text-slate-500">{note}</p>
+              </div>
+            </li>
+          ))}
+        </ul>
+        <a href="https://github.com/katrine-daniel/stockpulse" target="_blank" rel="noreferrer" className={buttonClass("secondary", "md", "mt-8")}>
+          View the code on GitHub <ArrowRight className="size-4" />
+        </a>
       </section>
     </>
   );

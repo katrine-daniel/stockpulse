@@ -23,25 +23,30 @@ npm install
 npm run dev        # open http://localhost:5173
 ```
 
-Everything runs in the browser with realistic dummy data: **5 fictional stores in Gurgaon, 30 products in 7 categories, sample orders and 7 days of stock history**. Changes are saved to `localStorage`, and **Reset demo** in the header puts everything back.
+Everything runs in the browser with realistic dummy data: **5 fictional stores in Gurgaon, 30 products in 7 categories, sample orders and 7 days of stock history**. Changes are saved to `localStorage`, and **Reset** in the header puts everything back. The design uses one navy brand colour, teal for "in stock", and works from phone to desktop (bottom tab bar on phones).
 
-**Shopper app**
-- Search, browse categories, filter to "in stock nearby" and sort by nearest, price or name
-- Pick your locality; every product shows the nearest store with stock, the distance, and how many stores have it
-- Product page with live counts per store, freshness ("updated 12 min ago") and one-tap reserve for pickup with a pickup code
-- Back-in-stock alerts for products that are out everywhere, plus in-stock alternatives from the same category
-- **My pickups** lists active reservations (cancel returns the units to the shelf) and alerts
+**Shopper app (the landing page)**
+- One search bar with your Gurgaon locality built in, category tabs, "in stock only" filter and sorting
+- Product cards with photos, price, the nearest store that has it, distance, stock count, last update time and a bar per store
+- Reserve for pickup straight from the card or the product page; you get a pickup code and the units come off the shelf count
+- Clear In stock / Low stock / Out of stock states, back-in-stock alerts and in-stock alternatives
+- **Pickups** lists active reservations (cancel returns the units) and alerts
 
 **Retailer dashboard**
-- Per-store or network-wide KPIs: products, units on hand, inventory value, low stock, out of stock
-- 7-day stock movement chart, shelf-health donut and inventory value by category
-- Inventory table with search, category and status filters, inline quantity editing, one-tap +20 restock and "restock all low items"
-- Orders (mark ready, complete, cancel) and stock movement history
+- KPIs: total products, inventory value, low-stock products, pending pickups
+- Restock alerts for every item at or below its reorder level, with one-tap or "restock all"
+- Inventory table with search, category and status filters and inline quantity editing (card list on tablets and phones)
+- Recent orders (mark ready, complete, cancel), 7-day stock movement chart, shelf health and value by category
 - Every change shows up immediately in the shopper app. Try it: turn on an alert for Greek Yogurt, restock it here, and watch the alert fire.
 
 **Stockout simulator**
-- Pick a product, store, starting stock, crowd size and units per shopper
-- Run the same crowd with and without live counts and compare: purchases, shoppers told before leaving, wasted trips and oversold orders
+- Set the number of stores, starting stock per store, number of shoppers and units each shopper wants
+- The same crowd runs through both scenarios side by side: **without StockPulse** (shoppers trust last night's count and travel) and **with StockPulse** (live counts send them to a store that has it)
+- Compares purchases, wasted store visits, stockout rate and stores with stock, plus a chart over the run
+
+**How it works** (`#/about`) explains the problem, the approach and the tech stack.
+
+Product photos are from [Unsplash](https://unsplash.com) (Unsplash License), stored in `web/public/products/`. If a photo fails to load, the card falls back to a category icon.
 
 ### Frontend structure
 
@@ -51,7 +56,8 @@ web/src/
   state/        DemoStore: one reducer for inventory, orders, movements and alerts, persisted to localStorage
   lib/          availability (nearest store, alternatives), formatting, hash router
   components/   layout, UI primitives, hand-built SVG charts, reserve dialog, toasts
-  pages/        Home, Shop, ProductDetail, Pickups, Retailer, Simulator
+  pages/        Shop (landing), ProductDetail, Pickups, Retailer, Simulator, Home ("How it works")
+web/public/products/   product photos
 ```
 
 Scripts: `npm run dev`, `npm run build`, `npm run preview`, `npm run typecheck`.
