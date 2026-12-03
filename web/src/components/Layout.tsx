@@ -78,7 +78,8 @@ function ResetButton() {
 }
 
 export function Layout({ active, children }: { active: string; children: ReactNode }) {
-  const { data, mode, apiError, retry } = useDemo();
+  const { data, mode, live, apiError, retry } = useDemo();
+  const reconnecting = mode === "api" && !live;
   const pickups = data.orders.filter((o) => o.mine && (o.status === "Reserved" || o.status === "Ready")).length;
 
   const badge = (key: string) =>
@@ -114,8 +115,8 @@ export function Layout({ active, children }: { active: string; children: ReactNo
               className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-xs font-medium text-slate-600"
               title={mode === "api" ? "Connected to the StockPulse API. Stores, products and stock are sample demo data stored in the server database." : "Offline demo: sample data stored only in this browser."}
             >
-              <span className={cx("size-1.5 rounded-full", mode === "api" ? "bg-teal-500" : mode === "connecting" ? "animate-pulse bg-slate-400" : "bg-amber-500")} />
-              {mode === "api" ? "Live API · sample data" : mode === "connecting" ? "Connecting…" : "Offline demo"}
+              <span className={cx("size-1.5 rounded-full", reconnecting ? "animate-pulse bg-amber-500" : mode === "api" ? "bg-teal-500" : mode === "connecting" ? "animate-pulse bg-slate-400" : "bg-amber-500")} />
+              {reconnecting ? "Reconnecting…" : mode === "api" ? "Live API · sample data" : mode === "connecting" ? "Connecting…" : "Offline demo"}
             </span>
             <ResetButton />
           </div>

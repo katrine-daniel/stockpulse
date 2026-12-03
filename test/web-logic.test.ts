@@ -184,3 +184,37 @@ test("simulator: same inputs give the same result", () => {
   const p = { stores: 4, stock: 9, customers: 60, demand: 1, price: 50 };
   assert.deepEqual(simulate(p, AREAS), simulate(p, AREAS));
 });
+
+// ---------- API snapshot (first load and resync after a dropped live connection) ----------
+import { fromApiSnapshot } from "../web/src/lib/snapshot.ts";
+
+test("snapshot: server values replace stale browser data, ids and locality are kept", () => {
+  const order = { id: "ORD-1", pickupCode: "SP-1000", storeId: "s1", customer: "Riya", items: [{ productId: "p01", qty: 1, price: 48 }], status: "Reserved" as const, channel: "Pickup" as const, mine: true, createdAt: "2026-12-03T10:00:00Z", expiresAt: "2026-12-03T12:00:00Z" };
+  const { data, inventoryIds } = fromApiSnapshot(
+    {
+      inventory: [
+        { id: 7, storeId: "s1", productId: "p01", qty: 0, version: 3, updatedAt: "2026-12-03T10:05:00Z" },
+        { id: 8, storeId: "s2", productId: "p01", qty: 12, version: 1, updatedAt: "2026-12-03T09:00:00Z" },
+      ],
+      orders: [order],
+      movements: [{ id: "99", at: "2026-12-03T10:05:00Z", storeId: "s1", productId: "p01", type: "sale", delta: -3, qtyAfter: 0 }],
+      alerts: [{ id: 4, productId: "p08", createdAt: "2026-12-03T09:30:00Z", notifiedAt: "2026-12-03T10:01:00Z", notifiedStoreId: "s2" }],
+    },
+    "dlf3",
+  );
+  assert.equal(data.inventory["s1:p01"], 0);
+  assert.equal(data.inventory["s2:p01"], 12);
+  assert.equal(data.updatedAt["s1:p01"], "2026-12-03T10:05:00Z");
+  assert.equal(inventoryIds.get("s2:p01"), 8);
+  assert.equal(data.localityId, "dlf3");
+  assert.deepEqual(data.orders, [order]);
+  assert.equal(data.movements.length, 1);
+  assert.deepEqual(data.alerts[0], { id: 4, productId: "p08", createdAt: "2026-12-03T09:30:00Z", notifiedAt: "2026-12-03T10:01:00Z", notifiedStoreId: "s2" });
+});
+
+test("snapshot: an empty server snapshot gives empty data, not stale leftovers", () => {
+  const { data, inventoryIds } = fromApiSnapshot({ inventory: [], orders: [], movements: [], alerts: [] }, "sec44");
+  assert.deepEqual(data.inventory, {});
+  assert.equal(inventoryIds.size, 0);
+  assert.equal(data.orders.length, 0);
+});

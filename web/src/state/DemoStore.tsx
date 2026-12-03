@@ -2,9 +2,10 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useReducer,
 import { productById } from "../data/products.ts";
 import { LOCALITIES, STORES, storeById } from "../data/stores.ts";
 import { invKey } from "../data/seed.ts";
-import type { Locality, Movement, Order, OrderStatus, StockAlert } from "../data/types.ts";
+import type { Locality, Order, OrderStatus } from "../data/types.ts";
 import { useToast } from "../components/Toast.tsx";
 import { API_URL, ApiError, api, getClientId, newIdempotencyKey } from "../lib/api.ts";
+import { fromApiSnapshot, toAlert, type InventoryDto, type MovementDto, type NotificationDto } from "../lib/snapshot.ts";
 import { freshData, parseSaved, reducer, reserve as reserveLocal, type Action, type DemoData, type ReserveInput, type ReserveResult } from "./logic.ts";
 
 export type { DemoData, ReserveResult } from "./logic.ts";
@@ -21,9 +22,6 @@ export type Mode = "connecting" | "api" | "offline";
 
 export type ReserveOutcome = ReserveResult | { ok: false; available: number; reason: "error"; message: string };
 
-interface InventoryDto { id: number; storeId: string; productId: string; qty: number; version: number; updatedAt: string }
-interface MovementDto extends Movement { reservationId?: string }
-interface NotificationDto { id: number; productId: string; createdAt: string; notifiedAt?: string; notifiedStoreId?: string }
 type ServerEvent =
   | { type: "inventory"; inventory: InventoryDto; movement: MovementDto }
   | { type: "reservation"; reservation: Order }
@@ -37,10 +35,21 @@ function loadLocal(): DemoData {
   }
 }
 
-const toAlert = (n: NotificationDto): StockAlert => ({ id: n.id, productId: n.productId, createdAt: n.createdAt, notifiedAt: n.notifiedAt, notifiedStoreId: n.notifiedStoreId });
+/** Loads everything the screens need from the API in one go. */
+async function loadSnapshot() {
+  const [inventory, orders, movements, alerts] = await Promise.all([
+    api<InventoryDto[]>("/api/inventory"),
+    api<Order[]>("/api/reservations?limit=500"),
+    api<MovementDto[]>("/api/movements?days=8&limit=5000"),
+    api<NotificationDto[]>("/api/notifications"),
+  ]);
+  return { inventory, orders, movements, alerts };
+}
 
 interface DemoApi {
   mode: Mode;
+  /** In API mode: whether the live update connection is up. False while it reconnects. */
+  live: boolean;
   /** Why the app is offline when a server was configured, or null. */
   apiError: string | null;
   data: DemoData;
@@ -71,6 +80,7 @@ export function useDemo() {
 export function DemoProvider({ children }: { children: ReactNode }) {
   const [mode, setMode] = useState<Mode>(API_URL ? "connecting" : "offline");
   const [apiError, setApiError] = useState<string | null>(null);
+  const [live, setLive] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const [data, setData] = useReducer((_: DemoData, next: DemoData) => next, undefined, loadLocal);
   // `latest` is the source of truth: every change applies to it synchronously, so two actions in
@@ -124,32 +134,39 @@ export function DemoProvider({ children }: { children: ReactNode }) {
     (async () => {
       try {
         await api("/health", { timeoutMs: 60_000 }); // free hosting can take ~50 s to wake up
-        const [inventory, orders, movements, alerts] = await Promise.all([
-          api<InventoryDto[]>("/api/inventory"),
-          api<Order[]>("/api/reservations?limit=500"),
-          api<MovementDto[]>("/api/movements?days=8&limit=5000"),
-          api<NotificationDto[]>("/api/notifications"),
-        ]);
+        const snapshot = await loadSnapshot();
         if (cancelled) return;
-        const inv: Record<string, number> = {};
-        const updatedAt: Record<string, string> = {};
-        invIds.current.clear();
-        for (const r of inventory) {
-          const k = invKey(r.storeId, r.productId);
-          inv[k] = r.qty;
-          updatedAt[k] = r.updatedAt;
-          invIds.current.set(k, r.id);
-        }
         let localityId = LOCALITIES[0].id;
         try {
           localityId = localStorage.getItem(LOCALITY_KEY) ?? localityId;
         } catch { /* default */ }
-        commit({ version: 2, inventory: inv, updatedAt, orders, movements, alerts: alerts.map(toAlert), localityId });
+        const first = fromApiSnapshot(snapshot, localityId);
+        invIds.current = first.inventoryIds;
+        commit(first.data);
         setApiError(null);
         setMode("api");
 
         // Live updates from the server (stock changes, reservations, this browser's alerts).
+        // EventSource reconnects by itself, but events sent while it was down are lost, so every
+        // reconnect reloads the full snapshot before trusting the stream again.
+        setLive(true);
         es = new EventSource(`${API_URL}/api/events?clientId=${encodeURIComponent(getClientId())}`);
+        let openedBefore = false;
+        es.onopen = async () => {
+          if (openedBefore) {
+            try {
+              const fresh = fromApiSnapshot(await loadSnapshot(), latest.current.localityId);
+              if (cancelled) return;
+              invIds.current = fresh.inventoryIds;
+              commit(fresh.data);
+            } catch {
+              return; // server still waking up: stay "reconnecting" until the next open
+            }
+          }
+          openedBefore = true;
+          setLive(true);
+        };
+        es.onerror = () => setLive(false);
         es.onmessage = (e) => {
           const ev = JSON.parse(e.data) as ServerEvent;
           if (ev.type === "inventory") applyInventory(ev.inventory, ev.movement);
@@ -169,6 +186,7 @@ export function DemoProvider({ children }: { children: ReactNode }) {
     return () => {
       cancelled = true;
       es?.close();
+      setLive(false);
     };
     // `attempt` re-runs the connection when the user presses Retry.
   }, [attempt]);
@@ -239,6 +257,7 @@ export function DemoProvider({ children }: { children: ReactNode }) {
 
     return {
       mode,
+      live,
       apiError,
       data,
       locality: LOCALITIES.find((l) => l.id === data.localityId) ?? LOCALITIES[0],
@@ -343,7 +362,7 @@ export function DemoProvider({ children }: { children: ReactNode }) {
         setMode("offline");
       },
     };
-  }, [mode, apiError, data, qty, totalQty, apply, commit, applyInventory, applyOrder, refreshProduct, fail]);
+  }, [mode, live, apiError, data, qty, totalQty, apply, commit, applyInventory, applyOrder, refreshProduct, fail]);
 
   return <Ctx.Provider value={api_}>{children}</Ctx.Provider>;
 }
