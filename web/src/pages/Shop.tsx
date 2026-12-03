@@ -1,19 +1,19 @@
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { ArrowRight, MapPin, PackageSearch, ShieldCheck } from "lucide-react";
-import { CATEGORIES, PRODUCTS } from "../data/products.ts";
+import { CATEGORIES, PRODUCTS, productById } from "../data/products.ts";
 import { LOCALITIES, STORES } from "../data/stores.ts";
 import { invKey } from "../data/seed.ts";
 import type { CategoryId } from "../data/types.ts";
 import { useDemo } from "../state/DemoStore.tsx";
 import { topProducts } from "../state/logic.ts";
 import { nearestInStock } from "../lib/availability.ts";
+import { useProductSearch, type Sort } from "../lib/useRemote.ts";
 import { cx, distanceKm, inr, km } from "../lib/format.ts";
 import { href } from "../lib/router.ts";
 import { ProductCard } from "../components/ProductCard.tsx";
 import { SearchBox } from "../components/SearchBox.tsx";
 import { Button, EmptyState, ProductImage, SampleBadge, Skeleton, StockBadge, inputBase } from "../components/ui.tsx";
 
-type Sort = "nearest" | "price-asc" | "price-desc" | "name";
 
 /** Compact locality picker, reused on the product and store pages. */
 export function LocalityPicker({ bare }: { bare?: boolean }) {
@@ -110,30 +110,10 @@ export function Shop() {
   const [category, setCategory] = useState<CategoryId | "all">("all");
   const [inStockOnly, setInStockOnly] = useState(false);
   const [sort, setSort] = useState<Sort>("nearest");
-  const [loading, setLoading] = useState(true);
   const popular = useMemo(() => topProducts(data, STORES.map((s) => s.id)).map((t) => t.product), [data]);
-
-  // Short loading state while results refresh, like a real search would.
-  useEffect(() => {
-    setLoading(true);
-    const t = setTimeout(() => setLoading(false), query ? 220 : 300);
-    return () => clearTimeout(t);
-  }, [query, category, inStockOnly, sort, locality.id]);
-
-  const results = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    const rows = PRODUCTS.filter((p) => category === "all" || p.category === category)
-      .filter((p) => !q || `${p.name} ${p.brand} ${p.category} ${p.description}`.toLowerCase().includes(q))
-      .map((p) => ({ p, near: nearestInStock(p.id, data, locality) }))
-      .filter((r) => !inStockOnly || r.near);
-    rows.sort((a, b) => {
-      if (sort === "price-asc") return a.p.price - b.p.price;
-      if (sort === "price-desc") return b.p.price - a.p.price;
-      if (sort === "name") return a.p.name.localeCompare(b.p.name);
-      return (a.near?.distance ?? 99) - (b.near?.distance ?? 99);
-    });
-    return rows.map((r) => r.p);
-  }, [query, category, inStockOnly, sort, data, locality]);
+  const search = useProductSearch({ query, category, inStock: inStockOnly, sort });
+  const loading = search.loading;
+  const results = useMemo(() => (search.value ?? []).map((id) => productById(id)).filter((p): p is NonNullable<typeof p> => Boolean(p)), [search.value]);
 
   const browsing = !query && category === "all" && !inStockOnly;
   const clear = () => {
@@ -218,6 +198,8 @@ export function Shop() {
                     </div>
                   ))}
                 </div>
+              ) : search.error ? (
+                <EmptyState icon={PackageSearch} title="Search isn't available right now" body={search.error} action={<Button variant="secondary" onClick={search.retry}>Try again</Button>} />
               ) : results.length === 0 ? (
                 <EmptyState
                   icon={PackageSearch}

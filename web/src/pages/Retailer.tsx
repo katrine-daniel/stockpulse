@@ -6,11 +6,12 @@ import { CATEGORIES, PRODUCTS, categoryById, productById } from "../data/product
 import { STORES, storeById } from "../data/stores.ts";
 import type { CategoryId, MovementType, Product } from "../data/types.ts";
 import { useDemo } from "../state/DemoStore.tsx";
-import { dailySales, restockSuggestions, salesByDay, stockHistory, stockStatus, topProducts } from "../state/logic.ts";
+import { dailySales, stockHistory, stockStatus } from "../state/logic.ts";
+import { useAnalytics } from "../lib/useRemote.ts";
 import { clockTime, compactInr, cx, inr, num, timeAgo } from "../lib/format.ts";
 import { PageHeader } from "../components/Layout.tsx";
 import { HBars, HealthDonut, HistoryChart, MovementChart } from "../components/Charts.tsx";
-import { Button, Card, EmptyState, FreshnessTag, Pill, ProductImage, SampleBadge, Segmented, SectionTitle, Stat, StockBadge, inputBase, inputClass } from "../components/ui.tsx";
+import { Button, Card, EmptyState, FreshnessTag, Pill, ProductImage, SampleBadge, Segmented, SectionTitle, Skeleton, Stat, StockBadge, inputBase, inputClass } from "../components/ui.tsx";
 import { useToast } from "../components/Toast.tsx";
 
 type Scope = "all" | string;
@@ -151,32 +152,22 @@ export function Retailer() {
     [data.inventory, scope],
   );
 
-  const suggestions = useMemo(() => restockSuggestions(data, storeIds), [data, scope]);
-  const days = useMemo(() => salesByDay(data, storeIds), [data.movements, scope]);
-  const top = useMemo(() => topProducts(data, storeIds, Date.now(), 5), [data, scope]);
-
-  const kpi = useMemo(() => {
-    let units = 0, value = 0, ok = 0, low = 0, out = 0;
-    for (const s of stores) for (const p of PRODUCTS) {
-      const q = qty(s.id, p.id);
-      units += q;
-      value += q * p.price;
-      const st = stockStatus(q, p.reorderLevel);
-      if (st === "out") out++;
-      else if (st === "low") low++;
-      else ok++;
-    }
-    return { units, value, ok, low, out };
-  }, [data.inventory, scope]);
-
-  const pending = data.orders.filter((o) => idSet.has(o.storeId) && (o.status === "Reserved" || o.status === "Ready"));
-  const weekRevenue = days.reduce((n, d) => n + d.revenue, 0);
-  const weekUnits = days.reduce((n, d) => n + d.sold, 0);
-
-  const byCategory = useMemo(
-    () => CATEGORIES.map((c) => ({ label: c.name, value: rows.filter((r) => r.p.category === c.id).reduce((n, r) => n + r.value, 0) })).sort((a, b) => b.value - a.value),
-    [rows],
-  );
+  // KPIs, charts and recommendations: GET /api/analytics with the API, the same calculation offline.
+  const remote = useAnalytics(scope);
+  const a = remote.value?.analytics;
+  const stockouts = remote.value?.stockouts;
+  const suggestions = (a?.restock ?? [])
+    .map((r) => ({ ...r, product: productById(r.productId)! }))
+    .filter((r) => r.product);
+  const days = a?.salesByDay ?? [];
+  const top = (a?.topProducts ?? []).slice(0, 5).map((t) => ({ product: productById(t.productId)!, units: t.units })).filter((t) => t.product);
+  const kpi = { units: a?.kpis.units ?? 0, value: a?.kpis.inventoryValue ?? 0, ok: a?.health.ok ?? 0, low: a?.health.low ?? 0, out: a?.health.out ?? 0 };
+  const pendingCount = a?.kpis.pendingReservations ?? 0;
+  const readyCount = a?.kpis.readyReservations ?? 0;
+  const weekRevenue = a?.weekRevenue ?? 0;
+  const weekUnits = a?.weekUnits ?? 0;
+  const byCategory = (a?.valueByCategory ?? []).map((c) => ({ label: categoryById(c.category as CategoryId)?.name ?? c.category, value: c.value }));
+  const analyticsState = remote.error && !a ? "error" : !a ? "loading" : "ready";
 
   const q = query.trim().toLowerCase();
   const filtered = rows.filter(
@@ -226,7 +217,7 @@ export function Retailer() {
         <Stat icon={Boxes} label="Total products" value={PRODUCTS.length} hint={`${CATEGORIES.length} categories`} />
         <Stat icon={Layers} tone="brand" label="Total inventory" value={`${num(kpi.units)} units`} hint={`${compactInr(kpi.value)} at selling price`} />
         <Stat icon={TriangleAlert} tone="amber" label="Low-stock items" value={lowCount + outCount} hint={`${outCount} out of stock`} />
-        <Stat icon={PackageCheck} tone="teal" label="Pending reservations" value={pending.length} hint={`${pending.filter((o) => o.status === "Ready").length} ready to collect`} />
+        <Stat icon={PackageCheck} tone="teal" label="Pending reservations" value={pendingCount} hint={`${readyCount} ready to collect`} />
       </Card>
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1.65fr)_minmax(0,1fr)]">
@@ -237,7 +228,14 @@ export function Retailer() {
               <p className="text-xs text-slate-500">{num(weekUnits)} units in 7 days</p>
             </div>
           } />
-          <div className="mt-4"><MovementChart days={days} /></div>
+          <div className="mt-4">
+            {analyticsState === "loading" ? <Skeleton className="h-56 w-full" /> : analyticsState === "error" ? (
+              <div className="flex h-56 flex-col items-center justify-center gap-3 text-sm text-slate-500">
+                Couldn't load analytics: {remote.error}
+                <Button size="sm" variant="secondary" onClick={remote.retry}>Try again</Button>
+              </div>
+            ) : <MovementChart days={days} />}
+          </div>
         </Card>
 
         <Card className="flex flex-col">
@@ -248,7 +246,9 @@ export function Retailer() {
             </div>
             {suggestions.length > 0 && <Button size="sm" variant="secondary" onClick={restockAll}><RefreshCw className="size-3.5" /> Apply all</Button>}
           </div>
-          {suggestions.length === 0 ? (
+          {analyticsState !== "ready" ? (
+            <div className="space-y-3 p-5">{Array.from({ length: 4 }, (_, i) => <Skeleton key={i} className="h-9 w-full" />)}</div>
+          ) : suggestions.length === 0 ? (
             <div className="flex flex-1 flex-col items-center justify-center gap-2 p-8 text-center text-sm text-slate-500">
               <CircleCheck className="size-6 text-teal-600" /> Nothing needs restocking.
             </div>
@@ -406,9 +406,9 @@ export function Retailer() {
                     </div>
                     {open && (
                       <div className="flex justify-end gap-1.5">
-                        {o.status === "Reserved" && <Button size="sm" variant="secondary" onClick={() => { setOrderStatus(o.id, "Ready"); toast({ tone: "success", title: `${o.id} ready for pickup` }); }}>Mark ready</Button>}
-                        {o.status === "Ready" && <Button size="sm" variant="success" onClick={() => { setOrderStatus(o.id, "Completed"); toast({ tone: "success", title: `${o.id} collected` }); }}>Complete</Button>}
-                        <Button size="sm" variant="ghost" onClick={() => { setOrderStatus(o.id, "Cancelled"); toast({ tone: "info", title: `${o.id} cancelled`, body: "Items returned to stock." }); }}>Cancel</Button>
+                        {o.status === "Reserved" && <Button size="sm" variant="secondary" onClick={async () => { if (await setOrderStatus(o.id, "Ready")) toast({ tone: "success", title: `${o.id} ready for pickup` }); }}>Mark ready</Button>}
+                        {o.status === "Ready" && <Button size="sm" variant="success" onClick={async () => { if (await setOrderStatus(o.id, "Completed")) toast({ tone: "success", title: `${o.id} collected` }); }}>Complete</Button>}
+                        <Button size="sm" variant="ghost" onClick={async () => { if (await setOrderStatus(o.id, "Cancelled")) toast({ tone: "info", title: `${o.id} cancelled`, body: "Items returned to stock." }); }}>Cancel</Button>
                       </div>
                     )}
                   </li>
@@ -419,6 +419,32 @@ export function Retailer() {
         </Card>
 
         <div className="space-y-6">
+          <Card className="p-5">
+            <SectionTitle title="Current stockouts" sub="Empty shelves and the sales they're likely missing" />
+            {!stockouts ? <Skeleton className="mt-4 h-24 w-full" /> : stockouts.stockouts.length === 0 ? (
+              <p className="mt-4 text-sm text-slate-500">No empty shelves right now.</p>
+            ) : (
+              <>
+                <div className="mt-3 flex items-baseline gap-4">
+                  <p><span className="text-2xl font-semibold tabular-nums text-rose-600">{stockouts.totals.slots}</span> <span className="text-sm text-slate-500">empty</span></p>
+                  <p className="text-sm text-slate-600">≈ <strong className="tabular-nums">{inr(stockouts.totals.estimatedLostRevenue)}</strong> in missed sales</p>
+                </div>
+                <ul className="mt-3 space-y-2">
+                  {stockouts.stockouts.slice(0, 4).map((x) => {
+                    const p = productById(x.productId);
+                    return p ? (
+                      <li key={x.storeId + x.productId} className="flex items-center gap-3 text-sm">
+                        <ProductImage product={p} size="sm" className="size-8" />
+                        <span className="min-w-0 flex-1 truncate text-slate-800">{p.name}{!single && <span className="text-slate-400"> · {storeById(x.storeId).area}</span>}</span>
+                        <span className="text-xs tabular-nums text-slate-500">{x.perDay > 0 ? `≈ ${inr(x.estimatedLostRevenue)}` : "no recent sales"}</span>
+                      </li>
+                    ) : null;
+                  })}
+                </ul>
+                <p className="mt-3 text-xs text-slate-400">Estimated from each item's sales over the last week.</p>
+              </>
+            )}
+          </Card>
           <Card className="p-5">
             <SectionTitle title="Top sellers" sub="Units sold this week" />
             <ol className="mt-3 space-y-2.5">

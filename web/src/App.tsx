@@ -9,8 +9,11 @@ import { Pickups } from "./pages/Pickups.tsx";
 import { Retailer } from "./pages/Retailer.tsx";
 import { Simulator } from "./pages/Simulator.tsx";
 import { Stores } from "./pages/Stores.tsx";
+import { Connecting } from "./components/Connecting.tsx";
+import { useDemo } from "./state/DemoStore.tsx";
 
 export function App() {
+  const { mode } = useDemo();
   const [page = "", id] = useRoute();
 
   let content;
@@ -49,5 +52,5 @@ export function App() {
       );
   }
 
-  return <Layout active={active}>{content}</Layout>;
+  return <Layout active={active}>{mode === "connecting" ? <Connecting /> : content}</Layout>;
 }

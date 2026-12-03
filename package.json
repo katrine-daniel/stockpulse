@@ -1,23 +1,26 @@
 {
   "name": "stockpulse",
-  "version": "0.1.0",
-  "description": "Find products in stock at nearby stores — shopper app, retailer dashboard and stockout simulator, plus an inventory API that never oversells",
+  "version": "1.0.0",
+  "description": "Know it is in stock before you go: shopper app, retailer dashboard and stockout simulator (React) on a Fastify + SQLite inventory API that never oversells",
   "type": "module",
   "private": true,
   "engines": {
     "node": ">=24"
   },
   "scripts": {
-    "dev": "vite",
+    "dev": "node scripts/dev.ts",
+    "dev:web": "vite",
+    "dev:api": "node --watch --env-file-if-exists=.env src/server.ts",
+    "start": "node --env-file-if-exists=.env src/server.ts",
+    "db:setup": "node --env-file-if-exists=.env src/seed.ts --if-empty",
+    "db:seed": "node --env-file-if-exists=.env src/seed.ts",
     "build": "vite build",
     "preview": "vite preview",
-    "typecheck": "tsc --noEmit -p web",
-    "start": "node src/server.ts",
-    "dev:api": "node --watch src/server.ts",
-    "seed": "node src/seed.ts",
+    "typecheck": "tsc --noEmit -p web && tsc -p tsconfig.server.json",
     "test": "node --test \"test/**/*.test.ts\""
   },
   "dependencies": {
+    "@fastify/cors": "^11.4.3",
     "fastify": "^5.2.1",
     "lucide-react": "^1.84.0",
     "react": "^19.3.1",
@@ -25,6 +28,7 @@
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.3.5",
+    "@types/node": "^24.19.4",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.3.0",

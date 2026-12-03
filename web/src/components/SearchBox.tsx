@@ -1,9 +1,10 @@
 import { useId, useMemo, useRef, useState } from "react";
 import { LayoutGrid, Search, TrendingUp, X } from "lucide-react";
-import { CATEGORIES, PRODUCTS } from "../data/products.ts";
+import { CATEGORIES, productById } from "../data/products.ts";
 import type { CategoryId, Product } from "../data/types.ts";
 import { useDemo } from "../state/DemoStore.tsx";
 import { nearestInStock } from "../lib/availability.ts";
+import { useProductSearch } from "../lib/useRemote.ts";
 import { cx, km } from "../lib/format.ts";
 import { go } from "../lib/router.ts";
 import { ProductImage } from "./ui.tsx";
@@ -21,16 +22,19 @@ export function SearchBox({ value, onChange, onCategory, popular }: { value: str
   const listId = useId();
   const input = useRef<HTMLInputElement>(null);
 
+  // Suggestions come from the same search as the results: the API when connected, local data offline.
+  const hits = useProductSearch({ query: value, category: "all", inStock: false, sort: "nearest", limit: 6, enabled: value.trim() !== "" });
+
   const items = useMemo<Suggestion[]>(() => {
     const q = value.trim().toLowerCase();
     if (!q) return popular.slice(0, 5).map((product) => ({ kind: "popular", product }));
     const cats = CATEGORIES.filter((c) => c.name.toLowerCase().includes(q)).map((c) => ({ kind: "category" as const, id: c.id, name: c.name }));
-    const prods = PRODUCTS.filter((p) => `${p.name} ${p.brand}`.toLowerCase().includes(q))
-      .sort((a, b) => Number(!a.name.toLowerCase().startsWith(q)) - Number(!b.name.toLowerCase().startsWith(q)))
-      .slice(0, 6)
+    const prods = (hits.value ?? [])
+      .map((id) => productById(id))
+      .filter((p): p is Product => Boolean(p))
       .map((product) => ({ kind: "product" as const, product }));
     return [...prods, ...cats.slice(0, 2)];
-  }, [value, popular]);
+  }, [value, popular, hits.value]);
 
   const pick = (s: Suggestion) => {
     setOpen(false);

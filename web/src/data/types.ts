@@ -98,6 +98,8 @@ export interface Movement {
 }
 
 export interface StockAlert {
+  /** Server id when the alert is stored by the API. */
+  id?: number;
   productId: string;
   createdAt: string;
   notifiedAt?: string;

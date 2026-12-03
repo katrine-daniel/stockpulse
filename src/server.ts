@@ -1,12 +1,23 @@
+import { loadConfig } from "./config.ts";
 import { openDb } from "./db.ts";
-import { seed } from "./seed.ts";
+import { seedIfEmpty } from "./seed.ts";
 import { buildApp } from "./app.ts";
 
-const db = openDb();
-// First run on an empty database: load the dummy data automatically.
-const { n } = db.prepare("SELECT COUNT(*) AS n FROM stores").get() as { n: number };
-if (n === 0) seed(db);
+const config = loadConfig();
+const db = openDb(config.dbPath);
+if (config.seedOnStart) {
+  const seeded = seedIfEmpty(db);
+  if (seeded) console.log(`Empty database: seeded ${seeded.stores} stores and ${seeded.products} products of sample demo data.`);
+}
 
-const app = buildApp(db, { logger: process.env.LOG !== "off", demo: process.env.DEMO !== "off" });
-const port = Number(process.env.PORT ?? 4000);
-await app.listen({ port, host: "0.0.0.0" });
+const app = buildApp(db, { logger: { level: config.logLevel }, corsOrigins: config.corsOrigins, holdMinutes: config.holdMinutes });
+
+for (const signal of ["SIGINT", "SIGTERM"] as const) {
+  process.once(signal, async () => {
+    await app.close();
+    db.close();
+    process.exit(0);
+  });
+}
+
+await app.listen({ port: config.port, host: config.host });

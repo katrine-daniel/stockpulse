@@ -1,17 +1,35 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useReducer, useRef, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useReducer, useRef, useState, type ReactNode } from "react";
 import { productById } from "../data/products.ts";
 import { LOCALITIES, STORES, storeById } from "../data/stores.ts";
 import { invKey } from "../data/seed.ts";
-import type { Locality, OrderStatus } from "../data/types.ts";
+import type { Locality, Movement, Order, OrderStatus, StockAlert } from "../data/types.ts";
 import { useToast } from "../components/Toast.tsx";
-import { freshData, parseSaved, reducer, reserve as reserveLogic, type Action, type DemoData, type ReserveInput, type ReserveResult } from "./logic.ts";
+import { API_URL, ApiError, api, getClientId, newIdempotencyKey } from "../lib/api.ts";
+import { freshData, parseSaved, reducer, reserve as reserveLocal, type Action, type DemoData, type ReserveInput, type ReserveResult } from "./logic.ts";
 
 export type { DemoData, ReserveResult } from "./logic.ts";
 export { stockStatus } from "./logic.ts";
 
 const STORAGE_KEY = "stockpulse-demo-v2";
+const LOCALITY_KEY = "stockpulse-locality";
 
-function loadData(): DemoData {
+/**
+ * "api": data comes from the StockPulse server and every change is saved there.
+ * "offline": no server configured or reachable; the demo runs on local sample data in this browser.
+ */
+export type Mode = "connecting" | "api" | "offline";
+
+export type ReserveOutcome = ReserveResult | { ok: false; available: number; reason: "error"; message: string };
+
+interface InventoryDto { id: number; storeId: string; productId: string; qty: number; version: number; updatedAt: string }
+interface MovementDto extends Movement { reservationId?: string }
+interface NotificationDto { id: number; productId: string; createdAt: string; notifiedAt?: string; notifiedStoreId?: string }
+type ServerEvent =
+  | { type: "inventory"; inventory: InventoryDto; movement: MovementDto }
+  | { type: "reservation"; reservation: Order }
+  | { type: "notification"; notification: NotificationDto };
+
+function loadLocal(): DemoData {
   try {
     return parseSaved(localStorage.getItem(STORAGE_KEY));
   } catch {
@@ -19,19 +37,27 @@ function loadData(): DemoData {
   }
 }
 
+const toAlert = (n: NotificationDto): StockAlert => ({ id: n.id, productId: n.productId, createdAt: n.createdAt, notifiedAt: n.notifiedAt, notifiedStoreId: n.notifiedStoreId });
+
 interface DemoApi {
+  mode: Mode;
+  /** Why the app is offline when a server was configured, or null. */
+  apiError: string | null;
   data: DemoData;
   locality: Locality;
   qty: (storeId: string, productId: string) => number;
   totalQty: (productId: string) => number;
-  setStock: (storeId: string, productId: string, qty: number, note?: string) => void;
-  restock: (storeId: string, productId: string, amount: number) => void;
-  reserve: (input: ReserveInput) => ReserveResult;
-  setOrderStatus: (orderId: string, status: OrderStatus) => void;
-  toggleAlert: (productId: string) => void;
+  setStock: (storeId: string, productId: string, qty: number, note?: string) => Promise<void>;
+  restock: (storeId: string, productId: string, amount: number) => Promise<void>;
+  reserve: (input: ReserveInput) => Promise<ReserveOutcome>;
+  setOrderStatus: (orderId: string, status: OrderStatus) => Promise<boolean>;
+  toggleAlert: (productId: string) => Promise<void>;
   hasAlert: (productId: string) => boolean;
   setLocality: (id: string) => void;
-  reset: () => void;
+  /** Offline: back to the starting sample data. API: reload everything from the server. */
+  reset: () => Promise<void>;
+  retry: () => void;
+  goOffline: () => void;
 }
 
 const Ctx = createContext<DemoApi | null>(null);
@@ -43,91 +69,281 @@ export function useDemo() {
 }
 
 export function DemoProvider({ children }: { children: ReactNode }) {
-  const [data, setData] = useReducer((_: DemoData, next: DemoData) => next, undefined, loadData);
-  // `latest` is the source of truth. Every change is applied to it synchronously, so two actions
-  // in the same tick (e.g. two reservations for the last unit) see each other and can't oversell.
+  const [mode, setMode] = useState<Mode>(API_URL ? "connecting" : "offline");
+  const [apiError, setApiError] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
+  const [data, setData] = useReducer((_: DemoData, next: DemoData) => next, undefined, loadLocal);
+  // `latest` is the source of truth: every change applies to it synchronously, so two actions in
+  // the same tick (two reservations for the last unit, say) see each other.
   const latest = useRef(data);
+  const modeRef = useRef(mode);
+  modeRef.current = mode;
+  const invIds = useRef(new Map<string, number>());
   const toast = useToast();
 
-  const apply = useCallback((action: Action) => {
-    const next = reducer(latest.current, action);
+  const commit = useCallback((next: DemoData) => {
     if (next !== latest.current) {
       latest.current = next;
       setData(next);
     }
   }, []);
+  const apply = useCallback((action: Action) => commit(reducer(latest.current, action)), [commit]);
 
+  /* ---------- server sync ---------- */
+
+  const applyInventory = useCallback((inv: InventoryDto, mv?: MovementDto) => {
+    const d = latest.current;
+    const k = invKey(inv.storeId, inv.productId);
+    invIds.current.set(k, inv.id);
+    let movements = d.movements;
+    if (mv && !movements.some((m) => m.id === mv.id)) movements = [mv, ...movements].slice(0, 2000);
+    let alerts = d.alerts;
+    if (inv.qty > 0 && alerts.some((a) => a.productId === inv.productId && !a.notifiedAt)) {
+      alerts = alerts.map((a) => (a.productId === inv.productId && !a.notifiedAt ? { ...a, notifiedAt: inv.updatedAt, notifiedStoreId: inv.storeId } : a));
+    }
+    commit({ ...d, inventory: { ...d.inventory, [k]: inv.qty }, updatedAt: { ...d.updatedAt, [k]: inv.updatedAt }, movements, alerts });
+  }, [commit]);
+
+  const applyOrder = useCallback((o: Order) => {
+    const d = latest.current;
+    const existing = d.orders.find((x) => x.id === o.id);
+    const merged = { ...o, mine: existing?.mine || o.mine };
+    commit({ ...d, orders: existing ? d.orders.map((x) => (x.id === o.id ? merged : x)) : [merged, ...d.orders] });
+  }, [commit]);
+
+  const refreshProduct = useCallback(async (productId: string) => {
+    const rows = await api<InventoryDto[]>(`/api/inventory/${productId}`);
+    for (const r of rows) applyInventory(r);
+  }, [applyInventory]);
+
+  // Connect: check the server, then load everything the screens need from it.
   useEffect(() => {
+    if (!API_URL || mode === "offline") return;
+    let cancelled = false;
+    let es: EventSource | null = null;
+    (async () => {
+      try {
+        await api("/health", { timeoutMs: 60_000 }); // free hosting can take ~50 s to wake up
+        const [inventory, orders, movements, alerts] = await Promise.all([
+          api<InventoryDto[]>("/api/inventory"),
+          api<Order[]>("/api/reservations?limit=500"),
+          api<MovementDto[]>("/api/movements?days=8&limit=5000"),
+          api<NotificationDto[]>("/api/notifications"),
+        ]);
+        if (cancelled) return;
+        const inv: Record<string, number> = {};
+        const updatedAt: Record<string, string> = {};
+        invIds.current.clear();
+        for (const r of inventory) {
+          const k = invKey(r.storeId, r.productId);
+          inv[k] = r.qty;
+          updatedAt[k] = r.updatedAt;
+          invIds.current.set(k, r.id);
+        }
+        let localityId = LOCALITIES[0].id;
+        try {
+          localityId = localStorage.getItem(LOCALITY_KEY) ?? localityId;
+        } catch { /* default */ }
+        commit({ version: 2, inventory: inv, updatedAt, orders, movements, alerts: alerts.map(toAlert), localityId });
+        setApiError(null);
+        setMode("api");
+
+        // Live updates from the server (stock changes, reservations, this browser's alerts).
+        es = new EventSource(`${API_URL}/api/events?clientId=${encodeURIComponent(getClientId())}`);
+        es.onmessage = (e) => {
+          const ev = JSON.parse(e.data) as ServerEvent;
+          if (ev.type === "inventory") applyInventory(ev.inventory, ev.movement);
+          else if (ev.type === "reservation") applyOrder(ev.reservation);
+          else if (ev.type === "notification") {
+            const d = latest.current;
+            commit({ ...d, alerts: d.alerts.some((a) => a.productId === ev.notification.productId) ? d.alerts.map((a) => (a.productId === ev.notification.productId ? toAlert(ev.notification) : a)) : d.alerts });
+          }
+        };
+      } catch (e) {
+        if (cancelled) return;
+        setApiError(e instanceof Error ? e.message : "Can't reach the StockPulse server.");
+        commit(loadLocal());
+        setMode("offline");
+      }
+    })();
+    return () => {
+      cancelled = true;
+      es?.close();
+    };
+    // `attempt` re-runs the connection when the user presses Retry.
+  }, [attempt]);
+
+  // Offline only: keep the local copy and release expired local holds.
+  useEffect(() => {
+    if (mode !== "offline") return;
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
-    } catch {
-      /* storage full or blocked: the demo still works for this visit */
-    }
-  }, [data]);
-
-  // Release pickup holds whose time ran out, now and every 30 seconds.
+    } catch { /* storage full or blocked */ }
+  }, [data, mode]);
   useEffect(() => {
+    if (mode !== "offline") return;
     const tick = () => apply({ type: "expire", at: new Date().toISOString() });
     tick();
     const id = setInterval(tick, 30_000);
     return () => clearInterval(id);
-  }, [apply]);
+  }, [apply, mode]);
 
-  // Toast once for each back-in-stock alert that fires, and for holds that expire.
-  const notified = useRef(new Set(data.alerts.filter((a) => a.notifiedAt).map((a) => a.productId)));
+  /* ---------- toasts for alerts and expired holds ---------- */
+
+  const notified = useRef(new Set<string>());
+  const primed = useRef(false);
   useEffect(() => {
+    if (mode === "connecting") return;
+    // Alerts that were already notified before this visit don't toast again.
+    if (!primed.current) {
+      for (const a of data.alerts) if (a.notifiedAt) notified.current.add(a.productId);
+      for (const o of data.orders) if (o.status === "Expired") notified.current.add(`exp:${o.id}`);
+      primed.current = true;
+      return;
+    }
     for (const a of data.alerts) {
       if (a.notifiedAt && !notified.current.has(a.productId)) {
         notified.current.add(a.productId);
-        const p = productById(a.productId);
         const s = a.notifiedStoreId ? storeById(a.notifiedStoreId) : undefined;
-        toast({ tone: "alert", title: `Back in stock: ${p?.name}`, body: s ? `Available now at ${s.name}, ${s.area}.` : undefined });
+        toast({ tone: "alert", title: `Back in stock: ${productById(a.productId)?.name}`, body: s ? `Available now at ${s.name}, ${s.area}.` : undefined });
       }
     }
-    for (const id of [...notified.current]) if (!data.alerts.some((a) => a.productId === id && a.notifiedAt)) notified.current.delete(id);
-  }, [data.alerts, toast]);
-
-  const expiredSeen = useRef(new Set(data.orders.filter((o) => o.status === "Expired").map((o) => o.id)));
-  useEffect(() => {
+    for (const id of [...notified.current]) if (!id.startsWith("exp:") && !data.alerts.some((a) => a.productId === id && a.notifiedAt)) notified.current.delete(id);
     for (const o of data.orders) {
-      if (o.status === "Expired" && !expiredSeen.current.has(o.id)) {
-        expiredSeen.current.add(o.id);
-        if (o.mine) toast({ tone: "info", title: `Pickup ${o.pickupCode} expired`, body: "The hold ran out and the items went back on the shelf." });
+      if (o.status === "Expired" && o.mine && !notified.current.has(`exp:${o.id}`)) {
+        notified.current.add(`exp:${o.id}`);
+        toast({ tone: "info", title: `Pickup ${o.pickupCode} expired`, body: "The hold ran out and the items went back on the shelf." });
       }
     }
-  }, [data.orders, toast]);
+  }, [data.alerts, data.orders, mode, toast]);
+
+  /* ---------- actions ---------- */
+
+  const fail = useCallback((e: unknown, title: string) => {
+    toast({ tone: "info", title, body: e instanceof Error ? e.message : "Please try again." });
+  }, [toast]);
 
   const qty = useCallback((s: string, p: string) => data.inventory[invKey(s, p)] ?? 0, [data.inventory]);
   const totalQty = useCallback((p: string) => STORES.reduce((n, s) => n + (data.inventory[invKey(s.id, p)] ?? 0), 0), [data.inventory]);
 
-  const api = useMemo<DemoApi>(() => {
+  const api_ = useMemo<DemoApi>(() => {
     const at = () => new Date().toISOString();
+    const online = () => modeRef.current === "api";
+
+    const patchInventory = async (storeId: string, productId: string, body: object) => {
+      const id = invIds.current.get(invKey(storeId, productId));
+      if (!id) throw new ApiError(404, "not_found", "That stock record isn't loaded yet.");
+      const r = await api<{ inventory: InventoryDto; movement: MovementDto }>(`/api/inventory/${id}`, { method: "PATCH", body });
+      applyInventory(r.inventory, r.movement);
+    };
+
     return {
+      mode,
+      apiError,
       data,
       locality: LOCALITIES.find((l) => l.id === data.localityId) ?? LOCALITIES[0],
       qty,
       totalQty,
-      setStock: (storeId, productId, q, note) => apply({ type: "set-stock", storeId, productId, qty: q, kind: "adjustment", note: note ?? "Manual count", at: at() }),
-      restock: (storeId, productId, amount) =>
-        apply({ type: "set-stock", storeId, productId, kind: "restock", note: "Restock", at: at(), qty: (latest.current.inventory[invKey(storeId, productId)] ?? 0) + amount }),
-      reserve: (input) => {
-        const { data: next, result } = reserveLogic(latest.current, input);
-        if (result.ok) {
-          latest.current = next;
-          setData(next);
+      setStock: async (storeId, productId, q, note) => {
+        if (!online()) return apply({ type: "set-stock", storeId, productId, qty: q, kind: "adjustment", note: note ?? "Manual count", at: at() });
+        try {
+          await patchInventory(storeId, productId, { qty: q, ...(note ? { note } : {}) });
+        } catch (e) {
+          fail(e, "Couldn't save the new count");
         }
-        return result;
       },
-      setOrderStatus: (orderId, status) => apply({ type: "order-status", orderId, status, at: at() }),
-      toggleAlert: (productId) => apply({ type: "toggle-alert", productId, at: at() }),
+      restock: async (storeId, productId, amount) => {
+        if (!online()) return apply({ type: "set-stock", storeId, productId, kind: "restock", note: "Restock", at: at(), qty: (latest.current.inventory[invKey(storeId, productId)] ?? 0) + amount });
+        try {
+          await patchInventory(storeId, productId, { delta: amount, reason: "restock" });
+        } catch (e) {
+          fail(e, "Couldn't restock");
+        }
+      },
+      reserve: async (input) => {
+        if (!online()) {
+          const { data: next, result } = reserveLocal(latest.current, input);
+          if (result.ok) commit(next);
+          return result;
+        }
+        const key = newIdempotencyKey();
+        const body = { storeId: input.storeId, productId: input.productId, qty: input.qty, customer: input.customer, pickupSlot: input.slot };
+        // One retry with the same key on a network error: safe, because the key makes it idempotent.
+        for (let tryNo = 0; ; tryNo++) {
+          try {
+            const order = await api<Order>("/api/reservations", { method: "POST", body, headers: { "Idempotency-Key": key } });
+            applyOrder({ ...order, mine: true });
+            await refreshProduct(input.productId).catch(() => {});
+            return { ok: true, order: { ...order, mine: true } };
+          } catch (e) {
+            if (e instanceof ApiError && e.code === "insufficient_stock") {
+              await refreshProduct(input.productId).catch(() => {});
+              return { ok: false, available: Number(e.details?.available ?? 0), reason: "out_of_stock" };
+            }
+            if (e instanceof ApiError && e.status === 0 && tryNo === 0) continue;
+            return { ok: false, available: latest.current.inventory[invKey(input.storeId, input.productId)] ?? 0, reason: "error", message: e instanceof Error ? e.message : "Please try again." };
+          }
+        }
+      },
+      setOrderStatus: async (orderId, status) => {
+        if (!online()) {
+          apply({ type: "order-status", orderId, status, at: at() });
+          return true;
+        }
+        try {
+          const order = status === "Cancelled"
+            ? await api<Order>(`/api/reservations/${orderId}`, { method: "DELETE" })
+            : await api<Order>(`/api/reservations/${orderId}`, { method: "PATCH", body: { status } });
+          applyOrder(order);
+          if (status === "Cancelled") await Promise.all(order.items.map((l) => refreshProduct(l.productId))).catch(() => {});
+          return true;
+        } catch (e) {
+          fail(e, status === "Cancelled" ? "Couldn't cancel" : "Couldn't update the order");
+          return false;
+        }
+      },
+      toggleAlert: async (productId) => {
+        if (!online()) return apply({ type: "toggle-alert", productId, at: at() });
+        const existing = latest.current.alerts.find((a) => a.productId === productId);
+        try {
+          if (existing?.id) {
+            await api(`/api/notifications/${existing.id}`, { method: "DELETE" });
+            commit({ ...latest.current, alerts: latest.current.alerts.filter((a) => a.productId !== productId) });
+          } else {
+            const n = await api<NotificationDto>("/api/notifications", { method: "POST", body: { productId } });
+            if (n.notifiedAt) notified.current.add(productId); // already in stock: no "back in stock" toast
+            commit({ ...latest.current, alerts: [toAlert(n), ...latest.current.alerts.filter((a) => a.productId !== productId)] });
+          }
+        } catch (e) {
+          fail(e, "Couldn't update the alert");
+        }
+      },
       hasAlert: (productId) => data.alerts.some((a) => a.productId === productId),
-      setLocality: (id) => apply({ type: "locality", id }),
-      reset: () => {
+      setLocality: (id) => {
+        try {
+          localStorage.setItem(LOCALITY_KEY, id);
+        } catch { /* fine */ }
+        apply({ type: "locality", id });
+      },
+      reset: async () => {
+        if (online()) {
+          setAttempt((n) => n + 1);
+          return;
+        }
         notified.current.clear();
         apply({ type: "reset", data: freshData() });
       },
+      retry: () => {
+        setMode("connecting");
+        setAttempt((n) => n + 1);
+      },
+      goOffline: () => {
+        setApiError("You chose the offline demo.");
+        commit(loadLocal());
+        setMode("offline");
+      },
     };
-  }, [data, qty, totalQty, apply]);
+  }, [mode, apiError, data, qty, totalQty, apply, commit, applyInventory, applyOrder, refreshProduct, fail]);
 
-  return <Ctx.Provider value={api}>{children}</Ctx.Provider>;
+  return <Ctx.Provider value={api_}>{children}</Ctx.Provider>;
 }

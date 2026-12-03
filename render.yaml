@@ -1,0 +1,37 @@
+# Render Blueprint for the StockPulse API (Dashboard → New → Blueprint → pick this repo).
+#
+# The SQLite database lives on a persistent disk mounted at /var/data. Render only offers
+# persistent disks on paid instance types, so this uses the "starter" plan.
+# Free option: change plan to "free" and delete the `disk` block. The API still works, but the
+# database is wiped on every deploy and restart and is re-seeded with sample data on startup.
+
+services:
+  - type: web
+    name: stockpulse-api
+    runtime: node
+    plan: starter
+    region: singapore
+    branch: main
+    buildCommand: npm ci --omit=dev
+    startCommand: npm start
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      - key: NODE_VERSION
+        value: "24"
+      - key: HOST
+        value: 0.0.0.0
+      - key: DB_PATH
+        value: /var/data/stockpulse.db
+      - key: CORS_ORIGINS
+        value: https://katrine-daniel.github.io
+      - key: HOLD_MINUTES
+        value: "120"
+      - key: LOG_LEVEL
+        value: info
+      - key: SEED_ON_START
+        value: "true"
+    disk:
+      name: stockpulse-data
+      mountPath: /var/data
+      sizeGB: 1

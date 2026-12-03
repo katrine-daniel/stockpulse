@@ -1,184 +1,336 @@
-import Fastify from "fastify";
+import Fastify, { type FastifyReply, type FastifyRequest } from "fastify";
+import cors from "@fastify/cors";
 import { EventEmitter } from "node:events";
-import { readFileSync } from "node:fs";
 import type { DB } from "./db.ts";
-import { placeOrder, type OrderRequest } from "./orders.ts";
+import { SCHEMA_VERSION } from "./db.ts";
+import { ApiError, badRequest } from "./errors.ts";
+import { Services, distanceKm, inventory, product, store, type ChangeEvent } from "./services.ts";
+import { computeAnalytics, computeStockouts } from "../web/src/state/logic.ts";
 
-/** Great-circle distance in km. */
-function distanceKm(lat1: number, lng1: number, lat2: number, lng2: number) {
-  const toRad = (d: number) => (d * Math.PI) / 180;
-  const dLat = toRad(lat2 - lat1);
-  const dLng = toRad(lng2 - lng1);
-  const a = Math.sin(dLat / 2) ** 2 + Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) ** 2;
-  return 6371 * 2 * Math.asin(Math.sqrt(a));
+export interface AppOptions {
+  logger?: boolean | { level: string };
+  corsOrigins?: string[];
+  holdMinutes?: number;
+  /** Clock, replaceable in tests. */
+  now?: () => number;
+  /** How often to release expired holds in the background (ms). 0 turns the timer off. */
+  sweepMs?: number;
 }
 
-export type StockChange = {
-  type: "sale" | "restock" | "set";
-  storeId: number;
-  productId: number;
-  delta: number;
-  qty: number;
-  version: number;
-  at: string;
-};
+/* ---------- request schemas ---------- */
 
-const idParams = {
-  type: "object",
-  properties: { storeId: { type: "integer", minimum: 1 }, productId: { type: "integer", minimum: 1 } },
-} as const;
+const ID = { type: "string", minLength: 1, maxLength: 40, pattern: "^[A-Za-z0-9_-]+$" } as const;
+const STORE_SCOPE = { type: "string", pattern: "^(all|[A-Za-z0-9_-]{1,40})$" } as const;
+const LAT = { type: "number", minimum: -90, maximum: 90 } as const;
+const LNG = { type: "number", minimum: -180, maximum: 180 } as const;
 
-const stockBody = {
+const reservationBody = {
   type: "object",
-  required: ["storeId", "productId", "qty"],
+  required: ["storeId"],
   additionalProperties: false,
   properties: {
-    storeId: { type: "integer", minimum: 1 },
-    productId: { type: "integer", minimum: 1 },
-    qty: { type: "integer", minimum: 0, maximum: 10000 },
-  },
-} as const;
-
-const orderBody = {
-  type: "object",
-  required: ["storeId", "items"],
-  additionalProperties: false,
-  properties: {
-    storeId: { type: "integer", minimum: 1 },
+    storeId: ID,
+    productId: ID,
+    qty: { type: "integer", minimum: 1, maximum: 5 },
     items: {
-      type: "array",
-      minItems: 1,
-      maxItems: 50,
-      items: {
-        type: "object",
-        required: ["productId", "qty"],
-        additionalProperties: false,
-        properties: { productId: { type: "integer", minimum: 1 }, qty: { type: "integer", minimum: 1, maximum: 100 } },
-      },
+      type: "array", minItems: 1, maxItems: 10,
+      items: { type: "object", required: ["productId", "qty"], additionalProperties: false, properties: { productId: ID, qty: { type: "integer", minimum: 1, maximum: 5 } } },
     },
+    customer: { type: "string", maxLength: 40 },
+    pickupSlot: { type: "string", maxLength: 60 },
   },
 } as const;
 
-const dashboardHtml = readFileSync(new URL("../public/index.html", import.meta.url), "utf8");
+const inventoryPatch = {
+  type: "object",
+  additionalProperties: false,
+  minProperties: 1,
+  properties: {
+    qty: { type: "integer", minimum: 0, maximum: 9999 },
+    delta: { type: "integer", minimum: -9999, maximum: 9999, not: { const: 0 } },
+    reason: { type: "string", enum: ["restock", "adjustment", "sale"] },
+    note: { type: "string", maxLength: 120 },
+    expectedVersion: { type: "integer", minimum: 0 },
+  },
+} as const;
 
-export function buildApp(db: DB, opts: { logger?: boolean; demo?: boolean } = {}) {
-  const app = Fastify({ logger: opts.logger ?? false });
-  const demo = opts.demo ?? true;
+const CLIENT_ID = /^[A-Za-z0-9-]{8,64}$/;
 
-  // Every stock change is published here; /events streams it to browsers (Server-Sent Events).
+function clientIdOf(req: FastifyRequest, required: true): string;
+function clientIdOf(req: FastifyRequest, required?: false): string | undefined;
+function clientIdOf(req: FastifyRequest, required = false) {
+  const raw = req.headers["x-client-id"];
+  const id = typeof raw === "string" && CLIENT_ID.test(raw) ? raw : undefined;
+  if (required && !id) throw badRequest("missing_client_id", "Send an X-Client-Id header (8–64 letters, digits or dashes) that identifies this browser.");
+  return id;
+}
+
+const ok = (data: unknown, meta?: Record<string, unknown>) => (meta ? { data, meta } : { data });
+
+export function buildApp(db: DB, opts: AppOptions = {}) {
+  const app = Fastify({ logger: opts.logger ?? false, bodyLimit: 32 * 1024 });
   const bus = new EventEmitter();
-  bus.setMaxListeners(1000);
-  const invRow = db.prepare("SELECT qty, version, updated_at FROM inventory WHERE store_id = ? AND product_id = ?");
-  const publish = (type: StockChange["type"], storeId: number, productId: number, delta: number) => {
-    const r = invRow.get(storeId, productId) as { qty: number; version: number; updated_at: string } | undefined;
-    if (!r) return;
-    const change: StockChange = { type, storeId, productId, delta, qty: r.qty, version: r.version, at: r.updated_at };
-    bus.emit("change", change);
-  };
+  bus.setMaxListeners(0);
+  const svc = new Services(db, { now: opts.now, holdMinutes: opts.holdMinutes, emit: (e) => bus.emit("change", e) });
+  const now = svc.now;
+  const started = Date.now();
+  const allowed = new Set(opts.corsOrigins ?? ["http://localhost:5173"]);
 
-  app.get("/", async (_req, reply) => reply.type("text/html; charset=utf-8").send(dashboardHtml));
-
-  app.get("/health", async () => ({ status: "ok" }));
-
-  app.get("/stores", async () => db.prepare("SELECT id, name, city, lat, lng FROM stores ORDER BY id").all());
-
-  app.get("/products", async () =>
-    db.prepare("SELECT id, sku, name, category, price_paise AS pricePaise FROM products ORDER BY id").all(),
-  );
-
-  app.get("/inventory", async () =>
-    db
-      .prepare("SELECT store_id AS storeId, product_id AS productId, qty, version, updated_at AS lastUpdated FROM inventory ORDER BY store_id, product_id")
-      .all(),
-  );
-
-  app.get("/stats", async () => {
-    const o = db.prepare("SELECT COUNT(*) AS orders, COALESCE(SUM(total_paise), 0) AS revenuePaise FROM orders").get() as { orders: number; revenuePaise: number };
-    const u = db.prepare("SELECT COALESCE(SUM(qty), 0) AS unitsSold FROM order_items").get() as { unitsSold: number };
-    const neg = db.prepare("SELECT COUNT(*) AS n FROM inventory WHERE qty < 0").get() as { n: number };
-    const oos = db.prepare("SELECT COUNT(*) AS n FROM inventory WHERE qty = 0").get() as { n: number };
-    return { orders: o.orders, revenuePaise: o.revenuePaise, unitsSold: u.unitsSold, outOfStockItems: oos.n, oversoldItems: neg.n };
+  app.register(cors, {
+    origin: (origin, cb) => cb(null, !origin || allowed.has(origin)),
+    methods: ["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
+    allowedHeaders: ["Content-Type", "Idempotency-Key", "X-Client-Id"],
+    maxAge: 86_400,
   });
 
-  app.get("/stores/:storeId/products/:productId/availability", { schema: { params: idParams } }, async (req, reply) => {
-    const { storeId, productId } = req.params as { storeId: number; productId: number };
-    const row = invRow.get(storeId, productId) as { qty: number; version: number; updated_at: string } | undefined;
-    if (!row) return reply.code(404).send({ error: "not_found" });
-    return { storeId, productId, qty: row.qty, inStock: row.qty > 0, version: row.version, lastUpdated: row.updated_at };
+  /* ---------- errors: one response shape everywhere ---------- */
+
+  app.setErrorHandler((err: Error & { statusCode?: number; code?: string; validation?: { instancePath: string; message?: string; params?: Record<string, unknown> }[] }, req, reply) => {
+    if (err instanceof ApiError) return reply.code(err.status).send({ error: { code: err.code, message: err.message, details: err.details } });
+    if (err.validation) {
+      const details = err.validation.map((v) => ({ field: (v.instancePath || String(v.params?.missingProperty ?? "")).replace(/^\//, "").replace(/\//g, ".") || null, message: v.message }));
+      return reply.code(400).send({ error: { code: "validation_error", message: `Invalid request: ${err.message}`, details } });
+    }
+    if (err.statusCode && err.statusCode < 500) {
+      return reply.code(err.statusCode).send({ error: { code: err.code === "FST_ERR_CTP_INVALID_JSON_BODY" ? "invalid_json" : "bad_request", message: err.message } });
+    }
+    req.log.error(err);
+    return reply.code(500).send({ error: { code: "internal_error", message: "Something went wrong on our side. Please try again." } });
+  });
+
+  app.setNotFoundHandler((req, reply) => reply.code(404).send({ error: { code: "not_found", message: `No endpoint ${req.method} ${req.url.split("?")[0]}. See GET / for the list.` } }));
+
+  // Release holds past their time before any API read or write, so responses never show stale holds.
+  app.addHook("onRequest", async (req) => {
+    if (req.url.startsWith("/api/") && !req.url.startsWith("/api/events")) svc.expireDue();
+  });
+
+  if (opts.sweepMs !== 0) {
+    const timer = setInterval(() => svc.expireDue(), opts.sweepMs ?? 30_000);
+    timer.unref();
+    app.addHook("onClose", async () => clearInterval(timer));
+  }
+
+  /* ---------- system ---------- */
+
+  app.get("/", async () =>
+    ok({
+      name: "StockPulse API",
+      description: "Store inventory, pickup reservations and analytics. All stores, products and stock are sample demo data.",
+      docs: "https://github.com/katrine-daniel/stockpulse/blob/main/docs/API.md",
+      endpoints: [
+        "GET /health",
+        "GET /api/products", "GET /api/products/search", "GET /api/products/:id",
+        "GET /api/stores", "GET /api/stores/:id",
+        "GET /api/inventory", "GET /api/inventory/:productId", "PATCH /api/inventory/:id",
+        "GET /api/movements",
+        "POST /api/reservations", "GET /api/reservations", "GET /api/reservations/:id", "PATCH /api/reservations/:id", "DELETE /api/reservations/:id",
+        "GET /api/notifications", "POST /api/notifications", "DELETE /api/notifications/:id",
+        "GET /api/analytics", "GET /api/analytics/stockouts",
+        "GET /api/events",
+      ],
+    }),
+  );
+
+  app.get("/health", async (_req, reply) => {
+    try {
+      db.prepare("SELECT 1").get();
+      return ok({ status: "ok", database: "ok", schemaVersion: SCHEMA_VERSION, dataKind: "sample", seededAt: svc.meta("seeded_at"), uptimeSeconds: Math.round((Date.now() - started) / 1000) });
+    } catch {
+      return reply.code(503).send({ error: { code: "database_unavailable", message: "The database is not reachable." } });
+    }
+  });
+
+  /* ---------- products ---------- */
+
+  app.get("/api/products", { schema: { querystring: { type: "object", additionalProperties: false, properties: { category: { type: "string", maxLength: 40 } } } } }, async (req) => {
+    const { category } = req.query as { category?: string };
+    const rows = svc.listProducts(category);
+    const stock = db.prepare("SELECT product_id, SUM(qty) AS total, SUM(qty > 0) AS stores FROM inventory GROUP BY product_id").all() as { product_id: string; total: number; stores: number }[];
+    const byId = new Map(stock.map((s) => [s.product_id, s]));
+    return ok(rows.map((r) => ({ ...product(r), totalQty: byId.get(r.id)?.total ?? 0, storesInStock: byId.get(r.id)?.stores ?? 0 })), { count: rows.length, dataKind: "sample" });
   });
 
   app.get(
-    "/products/:productId/nearby",
+    "/api/products/search",
     {
       schema: {
-        params: idParams,
         querystring: {
           type: "object",
-          required: ["lat", "lng"],
+          additionalProperties: false,
           properties: {
-            lat: { type: "number", minimum: -90, maximum: 90 },
-            lng: { type: "number", minimum: -180, maximum: 180 },
-            limit: { type: "integer", minimum: 1, maximum: 20, default: 5 },
+            q: { type: "string", maxLength: 100 },
+            category: { type: "string", maxLength: 40 },
+            inStock: { type: "boolean" },
+            lat: LAT,
+            lng: LNG,
+            sort: { type: "string", enum: ["relevance", "nearest", "price-asc", "price-desc", "name"] },
+            limit: { type: "integer", minimum: 1, maximum: 100, default: 50 },
           },
         },
       },
     },
     async (req) => {
-      const { productId } = req.params as { productId: number };
-      const { lat, lng, limit } = req.query as { lat: number; lng: number; limit: number };
-      const rows = db
-        .prepare(`
-          SELECT s.id AS storeId, s.name, s.lat, s.lng, i.qty, i.updated_at AS lastUpdated
-            FROM inventory i JOIN stores s ON s.id = i.store_id
-           WHERE i.product_id = ? AND i.qty > 0`)
-        .all(productId) as { storeId: number; name: string; lat: number; lng: number; qty: number; lastUpdated: string }[];
-      return rows
-        .map((r) => ({ ...r, distanceKm: Math.round(distanceKm(lat, lng, r.lat, r.lng) * 10) / 10 }))
-        .sort((a, b) => a.distanceKm - b.distanceKm)
-        .slice(0, limit);
+      const q = req.query as { q?: string; category?: string; inStock?: boolean; lat?: number; lng?: number; sort?: string; limit: number };
+      if ((q.lat === undefined) !== (q.lng === undefined)) throw badRequest("invalid_location", "Send both lat and lng, or neither.");
+      const results = svc.search(q);
+      return ok(results, { count: results.length, query: q.q ?? "" });
     },
   );
 
-  app.post("/orders", { schema: { body: orderBody } }, async (req, reply) => {
+  app.get("/api/products/:id", { schema: { params: { type: "object", properties: { id: ID } }, querystring: { type: "object", additionalProperties: false, properties: { lat: LAT, lng: LNG } } } }, async (req) => {
+    const { id } = req.params as { id: string };
+    const { lat, lng } = req.query as { lat?: number; lng?: number };
+    const p = svc.getProduct(id);
+    const stores = svc.listStores();
+    const here = lat !== undefined && lng !== undefined ? { lat, lng } : null;
+    const availability = svc.listInventory({ productId: id }).map((r) => {
+      const s = stores.find((x) => x.id === r.store_id)!;
+      return { inventoryId: r.id, storeId: r.store_id, storeName: s.name, area: s.area, qty: r.qty, updatedAt: r.updated_at, distanceKm: here ? distanceKm(here, s) : null };
+    });
+    availability.sort((a, b) => (a.distanceKm ?? 0) - (b.distanceKm ?? 0));
+    return ok({ ...product(p), availability });
+  });
+
+  /* ---------- stores ---------- */
+
+  app.get("/api/stores", { schema: { querystring: { type: "object", additionalProperties: false, properties: { lat: LAT, lng: LNG } } } }, async (req) => {
+    const { lat, lng } = req.query as { lat?: number; lng?: number };
+    const summary = db.prepare("SELECT store_id, SUM(qty > 0) AS in_stock, SUM(qty) AS units, MAX(updated_at) AS last_update FROM inventory GROUP BY store_id").all() as { store_id: string; in_stock: number; units: number; last_update: string }[];
+    const rows = svc.listStores().map((s) => {
+      const sum = summary.find((x) => x.store_id === s.id);
+      return { ...store(s), distanceKm: lat !== undefined && lng !== undefined ? distanceKm({ lat, lng }, s) : null, itemsInStock: sum?.in_stock ?? 0, unitsOnHand: sum?.units ?? 0, lastUpdate: sum?.last_update ?? null };
+    });
+    if (lat !== undefined) rows.sort((a, b) => (a.distanceKm ?? 0) - (b.distanceKm ?? 0));
+    return ok(rows, { count: rows.length, dataKind: "sample" });
+  });
+
+  app.get("/api/stores/:id", { schema: { params: { type: "object", properties: { id: ID } } } }, async (req) => {
+    const { id } = req.params as { id: string };
+    const s = svc.getStore(id);
+    return ok({ ...store(s), inventory: svc.listInventory({ storeId: id }).map(inventory) });
+  });
+
+  /* ---------- inventory ---------- */
+
+  app.get("/api/inventory", { schema: { querystring: { type: "object", additionalProperties: false, properties: { storeId: ID, productId: ID } } } }, async (req) => {
+    const rows = svc.listInventory(req.query as { storeId?: string; productId?: string }).map(inventory);
+    return ok(rows, { count: rows.length });
+  });
+
+  app.get("/api/inventory/:productId", { schema: { params: { type: "object", properties: { productId: ID } } } }, async (req) => {
+    const { productId } = req.params as { productId: string };
+    return ok(svc.listInventory({ productId }).map(inventory));
+  });
+
+  app.patch("/api/inventory/:id", { schema: { params: { type: "object", properties: { id: { type: "integer", minimum: 1 } } }, body: inventoryPatch } }, async (req) => {
+    const { id } = req.params as { id: number };
+    return ok(svc.updateInventory(id, req.body as Parameters<Services["updateInventory"]>[1]));
+  });
+
+  app.get(
+    "/api/movements",
+    { schema: { querystring: { type: "object", additionalProperties: false, properties: { productId: ID, storeId: ID, days: { type: "integer", minimum: 1, maximum: 90, default: 7 }, limit: { type: "integer", minimum: 1, maximum: 5000, default: 1000 } } } } },
+    async (req) => {
+      const rows = svc.listMovements(req.query as { productId?: string; storeId?: string; days: number; limit: number });
+      return ok(rows, { count: rows.length });
+    },
+  );
+
+  /* ---------- reservations ---------- */
+
+  app.post("/api/reservations", { schema: { body: reservationBody } }, async (req, reply) => {
     const key = req.headers["idempotency-key"];
     if (typeof key !== "string" || key.length < 8 || key.length > 100) {
-      return reply.code(400).send({ error: "missing_idempotency_key", message: "Send an Idempotency-Key header (8-100 chars)." });
+      throw badRequest("missing_idempotency_key", "Send an Idempotency-Key header (8–100 characters). Reuse it when retrying the same request.");
     }
-    const body = req.body as OrderRequest;
-    const result = placeOrder(db, body, key);
-    const res = result.body as { replayed?: boolean; items?: { productId: number; qty: number }[] };
-    if (result.status === 201 && !res.replayed) {
-      for (const it of res.items ?? []) publish("sale", body.storeId, it.productId, -it.qty);
+    const b = req.body as { storeId: string; productId?: string; qty?: number; items?: { productId: string; qty: number }[]; customer?: string; pickupSlot?: string };
+    if (!b.items && !b.productId) throw badRequest("invalid_body", 'Send "items" or "productId".');
+    if (b.items && b.productId) throw badRequest("invalid_body", 'Send either "items" or "productId", not both.');
+    const input = { storeId: b.storeId, items: b.items ?? [{ productId: b.productId!, qty: b.qty ?? 1 }], customer: b.customer, pickupSlot: b.pickupSlot };
+    const clientId = clientIdOf(req);
+    try {
+      const r = svc.createReservation(input, key, clientId);
+      if (r.replayed) reply.header("Idempotent-Replayed", "true");
+      return reply.code(r.status).send(r.body);
+    } catch (err) {
+      // Remember stock failures under the key too, so a retry gets the same answer.
+      if (err instanceof ApiError && err.status === 409) svc.rememberFailure(key, input, clientId, err);
+      throw err;
     }
-    return reply.code(result.status).send(result.body);
   });
 
-  app.post("/inventory/restock", { schema: { body: stockBody } }, async (req, reply) => {
-    const { storeId, productId, qty } = req.body as { storeId: number; productId: number; qty: number };
-    if (qty < 1) return reply.code(400).send({ error: "qty_must_be_positive" });
-    const { changes } = db
-      .prepare(`
-        UPDATE inventory SET qty = qty + ?, version = version + 1,
-               updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
-         WHERE store_id = ? AND product_id = ?`)
-      .run(qty, storeId, productId);
-    if (changes === 0) return reply.code(404).send({ error: "not_found" });
-    publish("restock", storeId, productId, qty);
-    const r = invRow.get(storeId, productId) as { qty: number; version: number };
-    return { storeId, productId, qty: r.qty, version: r.version };
+  app.get(
+    "/api/reservations",
+    { schema: { querystring: { type: "object", additionalProperties: false, properties: { mine: { type: "boolean" }, storeId: ID, status: { type: "string", enum: ["open", "Reserved", "Ready", "Completed", "Cancelled", "Expired"] }, limit: { type: "integer", minimum: 1, maximum: 500, default: 200 } } } } },
+    async (req) => {
+      const q = req.query as { mine?: boolean; storeId?: string; status?: string; limit: number };
+      const clientId = q.mine ? clientIdOf(req, true) : clientIdOf(req);
+      const rows = svc.listReservations({ ...q, clientId, mineOnly: q.mine });
+      return ok(rows, { count: rows.length });
+    },
+  );
+
+  app.get("/api/reservations/:id", { schema: { params: { type: "object", properties: { id: ID } } } }, async (req) => ok(svc.getReservation((req.params as { id: string }).id, clientIdOf(req))));
+
+  app.patch(
+    "/api/reservations/:id",
+    { schema: { params: { type: "object", properties: { id: ID } }, body: { type: "object", required: ["status"], additionalProperties: false, properties: { status: { type: "string", enum: ["Ready", "Completed"] } } } } },
+    async (req) => ok(svc.setReservationStatus((req.params as { id: string }).id, (req.body as { status: "Ready" | "Completed" }).status, clientIdOf(req))),
+  );
+
+  app.delete("/api/reservations/:id", { schema: { params: { type: "object", properties: { id: ID } } } }, async (req) => ok(svc.releaseReservation((req.params as { id: string }).id, "Cancelled", clientIdOf(req))));
+
+  /* ---------- notifications ---------- */
+
+  app.get("/api/notifications", async (req) => ok(svc.listNotifications(clientIdOf(req, true))));
+
+  app.post("/api/notifications", { schema: { body: { type: "object", required: ["productId"], additionalProperties: false, properties: { productId: ID } } } }, async (req, reply) =>
+    reply.code(201).send(ok(svc.subscribe(clientIdOf(req, true), (req.body as { productId: string }).productId))),
+  );
+
+  app.delete("/api/notifications/:id", { schema: { params: { type: "object", properties: { id: { type: "integer", minimum: 1 } } } } }, async (req, reply) => {
+    svc.unsubscribe(clientIdOf(req, true), (req.params as { id: number }).id);
+    return reply.code(204).send();
   });
 
-  // Server-Sent Events: one long-lived response per browser, one "data:" line per stock change.
-  app.get("/events", (req, reply) => {
+  /* ---------- analytics ---------- */
+
+  const scopeIds = (storeId?: string) => {
+    if (!storeId || storeId === "all") return svc.listStores().map((s) => s.id);
+    svc.getStore(storeId);
+    return [storeId];
+  };
+
+  app.get("/api/analytics", { schema: { querystring: { type: "object", additionalProperties: false, properties: { storeId: STORE_SCOPE } } } }, async (req) => {
+    const ids = scopeIds((req.query as { storeId?: string }).storeId);
+    return ok(computeAnalytics(svc.snapshot(), ids, now()), { dataKind: "sample", generatedAt: new Date(now()).toISOString() });
+  });
+
+  app.get("/api/analytics/stockouts", { schema: { querystring: { type: "object", additionalProperties: false, properties: { storeId: STORE_SCOPE } } } }, async (req) => {
+    const ids = scopeIds((req.query as { storeId?: string }).storeId);
+    return ok(computeStockouts(svc.snapshot(30), ids, now()), { dataKind: "sample", generatedAt: new Date(now()).toISOString(), note: "Lost sales are estimates from each item's recent sales rate." });
+  });
+
+  /* ---------- live updates (Server-Sent Events) ---------- */
+
+  app.get("/api/events", { schema: { querystring: { type: "object", properties: { clientId: { type: "string", maxLength: 64 } } } } }, (req: FastifyRequest, reply: FastifyReply) => {
+    const { clientId } = req.query as { clientId?: string };
     reply.hijack();
     reply.raw.writeHead(200, {
-      "Content-Type": "text/event-stream",
-      "Cache-Control": "no-cache",
+      ...(reply.getHeaders() as Record<string, string>),
+      "Content-Type": "text/event-stream; charset=utf-8",
+      "Cache-Control": "no-cache, no-transform",
       Connection: "keep-alive",
+      "X-Accel-Buffering": "no",
     });
-    reply.raw.write("retry: 2000\n\n");
-    const send = (c: StockChange) => reply.raw.write(`data: ${JSON.stringify(c)}\n\n`);
-    const ping = setInterval(() => reply.raw.write(": ping\n\n"), 15000);
+    reply.raw.write("retry: 3000\n\n");
+    const send = (e: ChangeEvent) => {
+      if (e.type === "notification" && e.clientId !== clientId) return;
+      const payload = e.type === "notification" ? { type: e.type, notification: e.notification } : e;
+      reply.raw.write(`data: ${JSON.stringify(payload)}\n\n`);
+    };
+    const ping = setInterval(() => reply.raw.write(": ping\n\n"), 20_000);
     bus.on("change", send);
     req.raw.on("close", () => {
       clearInterval(ping);
@@ -186,21 +338,5 @@ export function buildApp(db: DB, opts: { logger?: boolean; demo?: boolean } = {}
     });
   });
 
-  // Demo-only: set an item's stock to an exact number so the dashboard can stage the race.
-  // Turn off with DEMO=off for anything real.
-  if (demo) {
-    app.post("/demo/set-stock", { schema: { body: stockBody } }, async (req, reply) => {
-      const { storeId, productId, qty } = req.body as { storeId: number; productId: number; qty: number };
-      const before = invRow.get(storeId, productId) as { qty: number } | undefined;
-      if (!before) return reply.code(404).send({ error: "not_found" });
-      db.prepare(`
-        UPDATE inventory SET qty = ?, version = version + 1,
-               updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
-         WHERE store_id = ? AND product_id = ?`).run(qty, storeId, productId);
-      publish("set", storeId, productId, qty - before.qty);
-      return { storeId, productId, qty };
-    });
-  }
-
-  return app;
+  return Object.assign(app, { services: svc });
 }

@@ -145,7 +145,7 @@ export function Home() {
       <section className="mx-auto max-w-7xl px-4 py-14 sm:px-6">
         <h2 className="text-2xl font-bold">Under the hood</h2>
         <p className="mt-1.5 max-w-2xl text-slate-500">
-          This demo runs fully in the browser on local data. The repository also has the real API, which passes a test where 500 buyers race for the last 50 units and exactly 50 succeed.
+          The React app talks to a Fastify REST API backed by SQLite: search, stock, reservations, alerts and analytics all read and write the database, and changes are pushed live over Server-Sent Events. If the API can't be reached, the app switches to an offline demo on local data. The API passes a test where 500 requests race for the last 50 units and exactly 50 succeed.
         </p>
         <ul className="mt-6 grid gap-x-8 gap-y-5 sm:grid-cols-2 lg:grid-cols-3">
           {STACK.map(({ icon: Icon, name, note }) => (

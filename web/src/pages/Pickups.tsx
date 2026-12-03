@@ -62,9 +62,8 @@ function PickupCard({ order }: { order: Order }) {
             <Button
               variant="danger"
               size="sm"
-              onClick={() => {
-                setOrderStatus(order.id, "Cancelled");
-                toast({ tone: "info", title: "Pickup cancelled", body: "The items are back on the shelf for other shoppers." });
+              onClick={async () => {
+                if (await setOrderStatus(order.id, "Cancelled")) toast({ tone: "info", title: "Pickup cancelled", body: "The items are back on the shelf for other shoppers." });
               }}
             >
               Yes, cancel

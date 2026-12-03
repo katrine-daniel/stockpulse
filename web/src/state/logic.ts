@@ -305,3 +305,83 @@ export function topProducts(d: DemoData, storeIds: string[], now = Date.now(), l
     .sort((a, b) => b.units - a.units)
     .slice(0, limit);
 }
+
+/* ---------- analytics (shared by the API and the offline demo) ---------- */
+
+export interface Analytics {
+  storeIds: string[];
+  kpis: { products: number; units: number; inventoryValue: number; lowStock: number; outOfStock: number; pendingReservations: number; readyReservations: number };
+  health: { ok: number; low: number; out: number };
+  salesByDay: ReturnType<typeof salesByDay>;
+  weekRevenue: number;
+  weekUnits: number;
+  topProducts: { productId: string; units: number }[];
+  restock: { storeId: string; productId: string; qty: number; perDay: number; daysLeft: number | null; suggested: number; reason: string }[];
+  valueByCategory: { category: string; value: number }[];
+}
+
+export function computeAnalytics(d: DemoData, storeIds: string[], now = Date.now()): Analytics {
+  let units = 0, value = 0, ok = 0, low = 0, out = 0;
+  const byCat = new Map<string, number>();
+  for (const s of storeIds) {
+    for (const p of PRODUCTS) {
+      const q = d.inventory[invKey(s, p.id)] ?? 0;
+      units += q;
+      value += q * p.price;
+      byCat.set(p.category, (byCat.get(p.category) ?? 0) + q * p.price);
+      const st = stockStatus(q, p.reorderLevel);
+      if (st === "out") out++;
+      else if (st === "low") low++;
+      else ok++;
+    }
+  }
+  const set = new Set(storeIds);
+  const open = d.orders.filter((o) => set.has(o.storeId) && isOpen(o));
+  const days = salesByDay(d, storeIds, now);
+  return {
+    storeIds,
+    kpis: { products: PRODUCTS.length, units, inventoryValue: value, lowStock: low, outOfStock: out, pendingReservations: open.length, readyReservations: open.filter((o) => o.status === "Ready").length },
+    health: { ok, low, out },
+    salesByDay: days,
+    weekRevenue: days.reduce((n, x) => n + x.revenue, 0),
+    weekUnits: days.reduce((n, x) => n + x.sold, 0),
+    topProducts: topProducts(d, storeIds, now, 6).map((t) => ({ productId: t.product.id, units: t.units })),
+    restock: restockSuggestions(d, storeIds, now).map((r) => ({
+      storeId: r.storeId, productId: r.product.id, qty: r.qty, perDay: Math.round(r.perDay * 100) / 100,
+      daysLeft: Number.isFinite(r.daysLeft) ? Math.round(r.daysLeft * 10) / 10 : null, suggested: r.suggested, reason: r.reason,
+    })),
+    valueByCategory: [...byCat.entries()].map(([category, v]) => ({ category, value: v })).sort((a, b) => b.value - a.value),
+  };
+}
+
+export interface Stockout {
+  storeId: string;
+  productId: string;
+  /** When the count last reached zero, if a movement recorded it. */
+  since: string | null;
+  perDay: number;
+  /** Units of demand missed so far, at the recent sales rate (an estimate). */
+  estimatedLostUnits: number;
+  estimatedLostRevenue: number;
+}
+
+/** Every store × product that is out of stock now, with an estimate of the sales it is missing. */
+export function computeStockouts(d: DemoData, storeIds: string[], now = Date.now()): { stockouts: Stockout[]; totals: { slots: number; estimatedLostUnits: number; estimatedLostRevenue: number } } {
+  const out: Stockout[] = [];
+  for (const s of storeIds) {
+    for (const p of PRODUCTS) {
+      if ((d.inventory[invKey(s, p.id)] ?? 0) > 0) continue;
+      const zero = d.movements.find((m) => m.storeId === s && m.productId === p.id && m.qtyAfter === 0);
+      const since = zero?.at ?? d.updatedAt[invKey(s, p.id)] ?? null;
+      const perDay = dailySales(d, s, p.id, now);
+      const daysOut = since ? Math.max(0, (now - Date.parse(since)) / 86_400_000) : 0;
+      const lost = Math.round(perDay * daysOut * 10) / 10;
+      out.push({ storeId: s, productId: p.id, since, perDay: Math.round(perDay * 100) / 100, estimatedLostUnits: lost, estimatedLostRevenue: Math.round(lost * p.price) });
+    }
+  }
+  out.sort((a, b) => b.estimatedLostRevenue - a.estimatedLostRevenue);
+  return {
+    stockouts: out,
+    totals: { slots: out.length, estimatedLostUnits: Math.round(out.reduce((n, x) => n + x.estimatedLostUnits, 0) * 10) / 10, estimatedLostRevenue: out.reduce((n, x) => n + x.estimatedLostRevenue, 0) },
+  };
+}

@@ -1,159 +1,241 @@
 # StockPulse
 
-**Why do shoppers visit stores only to find items unavailable?** StockPulse shows which nearby stores actually have a product before you leave home, lets you hold it for pickup, and gives retailers one live view of every shelf.
-
-**[▶ Try the live demo](https://katrine-daniel.github.io/stockpulse/)** · no sign-up, runs in your browser
+**Know it's in stock before you go.** StockPulse answers a simple question: *why do shoppers visit stores only to find items unavailable?* It shows which nearby stores actually have a product, lets shoppers hold it for pickup, gives retailers one view of every shelf, and measures what stockouts cost.
 
 [![CI](https://github.com/katrine-daniel/stockpulse/actions/workflows/ci.yml/badge.svg)](https://github.com/katrine-daniel/stockpulse/actions/workflows/ci.yml)
 [![Deploy](https://github.com/katrine-daniel/stockpulse/actions/workflows/pages.yml/badge.svg)](https://github.com/katrine-daniel/stockpulse/actions/workflows/pages.yml)
 
-This repo has two parts:
+**[▶ Live demo](https://katrine-daniel.github.io/stockpulse/)** · React frontend on GitHub Pages. It talks to the API when one is deployed (see [Deployment](#deployment)); otherwise it runs an offline demo and says so.
 
-| Part | What it is | Run it |
-|---|---|---|
-| **Frontend demo** (`web/`) | React + TypeScript + Tailwind app: shopper app, retailer dashboard and stockout simulator, running entirely on local dummy data | `npm run dev` |
-| **Inventory API** (`src/`) | Fastify + SQLite API that never oversells, with a live SSE dashboard | `npm start` |
+> **About the data.** All stores, products, stock levels, reservations and sales history are **sample demo data**: 5 fictional stores in Gurgaon and 30 products. Inventory changes, reservations, cancellations, expiries, alerts and analytics are **real behaviour**: they read and write the database (or, in the offline demo, your browser). Nothing is connected to a real retailer.
 
-## Frontend demo
+| Shopper app | Stores |
+|---|---|
+| ![Shopper app](docs/screenshots/shop.png) | ![Stores with map](docs/screenshots/stores.png) |
+| **Retailer dashboard** | **Stockout impact simulator** |
+| ![Retailer dashboard](docs/screenshots/retailer.png) | ![Simulator](docs/screenshots/simulator.png) |
 
-Needs Node.js 24 or newer. No API, backend, database or API keys.
+## Contents
+[Architecture](#architecture) · [Tech stack](#tech-stack) · [Features](#features) · [Run it locally](#run-it-locally) · [API](#api) · [Database](#database) · [Environment variables](#environment-variables) · [Deployment](#deployment) · [Testing](#testing) · [Known limitations](#known-limitations)
 
-```bash
-npm install
-npm run dev        # open http://localhost:5173
-```
-
-Everything runs in the browser with realistic dummy data: **5 fictional stores in Gurgaon, 30 products in 7 categories, sample orders and 7 days of stock history**. Changes are saved to `localStorage`, and **Reset** in the header puts everything back. Sample numbers are labelled as sample data throughout; nothing claims to be live. Design: deep navy `#172B3A`, teal `#16A6A0` for availability, `#F8F9F7` background, Inter, from phone to desktop (bottom tab bar below laptop width).
-
-**Shopper app (the landing page)**
-- "Know it's in stock before you go." Search with live suggestions (keyboard friendly), Gurgaon locality picker, categories and "Popular near you"
-- Product cards with photo, price, status, quantity, nearest store, distance, a **freshness indicator** (how recent the count is) and Reserve for pickup
-- Product page with store-wise availability and in-stock alternatives when it's sold out
-- **Reservations**: pick a store and quantity, get a pickup code and a **live countdown**; holds expire after 2 hours and the units go back on the shelf. Cancel any time
-- Back-in-stock alerts, and **Pickups** lists active, past and expired reservations
-
-**Stores**
-- List view and a schematic map view of the five sample stores, with distance from your chosen area, opening hours and open/closed status, stock on hand, last update and a **Directions** link (opens Google Maps)
-- "Check stock of" a product to see its count at every store on the map
-
-**Retailer dashboard**
-- KPIs: total products, total inventory, low-stock items, pending reservations
-- **Smart restock recommendations** from the last 7 days of sales: days of cover and a suggested quantity that covers a week
-- Sales and stock chart with weekly revenue, top sellers, shelf health and value by category
-- Inventory table with search, filters, inline editing and validation; **per-product history panel** (7-day stock chart, sales rate, every change)
-- Recent orders (mark ready, complete, cancel). Every change shows up immediately in the shopper app
-
-**Stockout impact simulator**
-- Choose a product and set stores, inventory, customer demand and units per customer
-- Runs the same crowd **without** StockPulse (stale counts) and **with** it (live counts)
-- Shows fulfilment rate, missed customers, lost sales, **revenue lost in ₹**, wasted trips and stock stranded in the wrong store, with before/after charts. All calculated from the inputs in `web/src/lib/simulator.ts`
-
-**How it works** (`#/about`) explains the problem, the approach and the tech stack.
-
-**Reservation safety in the demo.** All state changes go through one pure reducer (`web/src/state/logic.ts`) and are applied to the latest state synchronously, so two reservations in the same moment can't both take the last unit. 18 tests in `test/web-logic.test.ts` cover this, plus expiry, cancellation, alerts, restock maths and the simulator.
-
-Product photos are from [Unsplash](https://unsplash.com) (Unsplash License), stored in `web/public/products/`. If a photo fails to load, the card falls back to a category icon.
-
-### Frontend structure
-
-```
-web/src/
-  data/         stores, products, seed inventory/orders/history (TypeScript, deterministic)
-  state/        logic.ts: pure reducer and business rules (tested); DemoStore.tsx: React provider + localStorage
-  lib/          simulator (stockout impact), availability, formatting, countdown, hash router
-  components/   layout, UI primitives, search with suggestions, SVG charts, reserve dialog, toasts, error boundary
-  pages/        Shop (landing), Stores, ProductDetail, Pickups, Retailer, Simulator, Home ("How it works")
-web/public/products/   product photos
-```
-
-Scripts: `npm run dev`, `npm run build`, `npm run preview`, `npm run typecheck`.
-
-## Inventory API
-
-> **Headline result:** 500 concurrent buyers race for the last 50 units. Exactly 50 orders succeed, 450 get `409 out_of_stock`, and stock ends at 0. This runs as a test on every change.
-
-Uses Node's built-in SQLite and creates dummy data on first start.
-
-```bash
-npm start          # open http://localhost:4000 for the live dashboard
-npm run dev:api    # same, restarting on file changes
-npm test           # 27 tests: the API (incl. the 500-buyer race) and the demo logic
-npm run seed       # reset the dummy data
-```
-
-### Live dashboard
-
-Open `http://localhost:4000` after `npm start`:
-
-- **Where can I buy it?** Pick a product and click the Bengaluru map where you are. The closest stores with stock are listed, with how fresh each number is. Dot size shows stock.
-- **Stock across the network.** A store × product heatmap. Cells flash red on a sale and green on a restock, pushed live from the server.
-- **The 50-unit race.** Sets one item to 50 units, then fires 500 orders from the browser at once. Watch exactly 50 succeed.
-- **Simulate shoppers.** Random orders and restocks across all stores, so the dashboard looks like a busy evening.
-- **Oversold counter.** Always 0. If it ever isn't, something is broken.
-
-### Architecture
+## Architecture
 
 ```mermaid
 flowchart LR
-  B[Browser dashboard] -- REST --> API[Fastify API]
-  API -- atomic UPDATE in a transaction --> DB[(SQLite)]
-  API -- publish change --> BUS[In-process event bus]
-  BUS -- Server-Sent Events --> B
+  subgraph Browser
+    UI[React + TypeScript + Tailwind<br/>GitHub Pages]
+  end
+  subgraph Render
+    API[Fastify REST API<br/>validation · CORS · errors]
+    SVC[Services<br/>reservations · inventory · alerts]
+    LOGIC[Shared logic module<br/>analytics · restock maths]
+    DB[(SQLite<br/>persistent disk)]
+  end
+  UI -- "REST (fetch)" --> API
+  API -- "Server-Sent Events" --> UI
+  API --> SVC --> DB
+  API --> LOGIC
+  SVC -. snapshot .-> LOGIC
 ```
 
-### API
+- **One source of business rules.** `web/src/state/logic.ts` holds the analytics, restock and freshness rules. The API uses it on database data; the offline demo uses it on browser data. The seed data in `web/src/data` is shared too, so both show the same stores and products.
+- **No overselling.** Every reservation line is one conditional `UPDATE ... WHERE qty >= ?` inside a transaction, so a reservation takes all its units or none, and stock can't go below zero (there's also a `CHECK (qty >= 0)` constraint).
+- **Idempotent writes.** `POST /api/reservations` needs an `Idempotency-Key`; retries return the first answer.
+- **Live updates.** Stock changes, reservations and alerts are pushed to open browsers over Server-Sent Events.
+- **Offline fallback.** If no API is configured or it can't be reached, the frontend runs on local sample data and shows an "Offline demo" banner instead of breaking.
 
-| Method | Path | What it does |
-|---|---|---|
-| GET | `/health` | Liveness check |
-| GET | `/stores` | All stores |
-| GET | `/products` | All products (prices in paise) |
-| GET | `/stores/:storeId/products/:productId/availability` | Stock for one item at one store, with `lastUpdated` |
-| GET | `/products/:productId/nearby?lat=&lng=&limit=` | Stores that have it in stock, closest first |
-| POST | `/orders` | Place an order. Requires an `Idempotency-Key` header |
-| POST | `/inventory/restock` | Add stock to an item at a store |
-| GET | `/inventory` | Every store × product stock level |
-| GET | `/stats` | Orders, units sold, out-of-stock and oversold counts |
-| GET | `/events` | Live stock changes (Server-Sent Events) |
-| POST | `/demo/set-stock` | Demo only: set an exact quantity. Disabled with `DEMO=off` |
+## Tech stack
 
-Example order:
+| Layer | |
+|---|---|
+| Frontend | React 19, TypeScript, Tailwind CSS 4, Vite, Lucide icons, hand-built SVG charts |
+| Backend | Node.js 24, Fastify 5 (JSON-schema validation), `@fastify/cors`, Server-Sent Events |
+| Database | SQLite via Node's built-in `node:sqlite`, WAL mode, numbered migrations |
+| Tests | `node:test`: 23 API tests, 18 logic tests |
+| Hosting | GitHub Pages (frontend, GitHub Actions), Render (API, `render.yaml`) |
+
+No external API keys or paid services.
+
+## Features
+
+**Shopper app** (landing page)
+- Search with suggestions from `GET /api/products/search`, categories, "in stock only", sorting, Gurgaon locality picker
+- Product cards: photo, price, In stock / Low stock / Out of stock, quantity, nearest store, distance, **freshness** of the count, Reserve for pickup
+- Product page with stock at every store and in-stock alternatives
+- **Reservations**: choose store and quantity, get a pickup code and a 2-hour countdown; cancel any time; unavailable stock is handled with a clear message and a suggested store
+- Back-in-stock alerts that fire when a store restocks; **Pickups** page with active, past and expired holds
+
+**Stores**: list and schematic map, distance, opening hours with open/closed status, stock on hand, last update, Directions (opens Google Maps), "check stock of" any product.
+
+**Retailer dashboard**: total products, total inventory, low-stock items, pending reservations; sales and stock chart with weekly revenue; restock recommendations from sales speed; current stockouts with estimated missed sales; inventory table with inline editing, +20 restock and a per-product history panel; recent orders (mark ready, complete, cancel); top sellers, shelf health, value by category.
+
+**Stockout impact simulator**: pick a product and set stores, inventory, demand and units per shopper. The same crowd runs with stale counts and with live counts; it compares fulfilment, missed customers, lost sales, revenue lost and wasted trips. It's a what-if model in the browser (`web/src/lib/simulator.ts`) and doesn't change stock.
+
+## Run it locally
+
+Needs **Node.js 24 or newer**. Nothing else: no Docker, no database server, no keys.
 
 ```bash
-curl -X POST http://localhost:4000/orders \
-  -H "Content-Type: application/json" \
-  -H "Idempotency-Key: order-abc-12345" \
-  -d '{"storeId":1,"items":[{"productId":2,"qty":1}]}'
+git clone https://github.com/katrine-daniel/stockpulse.git
+cd stockpulse
+npm install
+npm run dev
 ```
 
-### Design decisions
+`npm run dev` starts both:
+- API on **http://localhost:3000** (creates `data/stockpulse.db` and seeds sample data on first start)
+- Web app on **http://localhost:5173** (talks to the API; the header shows "Live API · sample data")
 
-**One conditional UPDATE instead of read-then-write.** Stock is decremented with
-`UPDATE inventory SET qty = qty - ? WHERE ... AND qty >= ?`. If it changes 0 rows, there wasn't enough stock. Reading the quantity first and then writing it leaves a gap where two buyers both see "1 left". This approach has no such gap, and it works the same way on Postgres.
+If port 3000 is already used by another app, pick another port for both sides:
 
-**All-or-nothing orders.** All items in an order are decremented inside one transaction. If any item is short, the whole order rolls back.
+```bash
+# macOS / Linux
+PORT=3100 VITE_API_URL=http://localhost:3100 npm run dev
+# Windows PowerShell
+$env:PORT=3100; $env:VITE_API_URL="http://localhost:3100"; npm run dev
+```
 
-**Idempotency keys.** Mobile networks retry requests. Each order needs an `Idempotency-Key`, and the first response is stored. A retry with the same key gets the same answer instead of a second order. Reusing a key with a different order body returns `422`.
+Other commands:
 
-**Freshness on every answer.** Availability includes `lastUpdated` and a `version`, so an app can show "updated 2 min ago" instead of pretending stale stock is live.
+| Command | |
+|---|---|
+| `npm run dev:api` / `npm run dev:web` | Run one side only |
+| `npm run db:setup` | Create the schema and seed only if the database is empty |
+| `npm run db:seed` | Wipe the database and re-seed the sample data |
+| `npm start` | Production API server |
+| `npm run build` / `npm run preview` | Build / preview the web app (`dist/`) |
+| `npm run typecheck` | TypeScript for the web app and the server |
+| `npm test` | All tests |
 
-**Server-Sent Events instead of WebSockets.** Stock updates only flow from server to browser, so one-way SSE is enough. It runs over plain HTTP, reconnects on its own and needs no extra library.
+## API
 
-**Money as integers.** Prices are stored in paise, so there are no floating-point rounding errors.
+Full reference with examples: **[docs/API.md](docs/API.md)**. Every response is `{ "data": ... }` or `{ "error": { "code", "message", "details" } }`.
 
-### What changes at 100x scale
+| Method | Path | |
+|---|---|---|
+| GET | `/health` | Database check, schema version, seed time |
+| GET | `/api/products` | All products with total stock |
+| GET | `/api/products/search` | `q`, `category`, `inStock`, `lat`/`lng`, `sort`, `limit` |
+| GET | `/api/products/:id` | Product with stock at every store |
+| GET | `/api/stores` · `/api/stores/:id` | Stores with distance and stock summary · one store with its inventory |
+| GET | `/api/inventory` · `/api/inventory/:productId` | Inventory rows |
+| PATCH | `/api/inventory/:id` | `{ qty }` or `{ delta, reason }`, optional `expectedVersion` |
+| GET | `/api/movements` | Stock change history |
+| POST | `/api/reservations` | Needs `Idempotency-Key`; 201, or 409 when stock is short |
+| GET | `/api/reservations` · `/api/reservations/:id` | List (`mine`, `storeId`, `status`) · one |
+| PATCH | `/api/reservations/:id` | `{ status: "Ready" | "Completed" }` |
+| DELETE | `/api/reservations/:id` | Cancel and restore stock |
+| GET/POST/DELETE | `/api/notifications` | Back-in-stock alerts (needs `X-Client-Id`) |
+| GET | `/api/analytics` · `/api/analytics/stockouts` | KPIs, sales, restock recommendations · stockouts with estimated lost sales |
+| GET | `/api/events` | Server-Sent Events |
 
-- SQLite → Postgres (the SQL is already compatible), with read replicas for availability lookups
-- An in-memory cache, then Redis, for availability reads
-- An outbox table plus a message queue (Kafka) to push stock changes to apps in real time
-- A geo index (PostGIS) instead of computing distances in code
+## Database
 
-## Roadmap
+SQLite file at `DB_PATH`. The schema is created by numbered migrations in `src/db.ts` (tracked with `PRAGMA user_version`); `npm run db:seed` loads the sample data.
 
-- [x] Phase 1–2: core API, no-oversell guarantee, idempotency, tests
-- [x] Phase 3a: live stock updates over Server-Sent Events, live dashboard
-- [x] Phase 4a: shopper simulator, `/stats`
-- [x] GitHub Actions CI
-- [ ] Phase 3b: availability cache with invalidation
-- [ ] Phase 4b: rate limiting, latency metrics
-- [ ] Phase 5: load-test numbers, live deploy
+| Table | Purpose |
+|---|---|
+| `stores` | 5 sample stores: name, area, address, lat/lng, opening hours |
+| `products` | 30 products: SKU, brand, category, price, MRP, reorder level |
+| `inventory` | One row per store × product: `qty` (`CHECK qty >= 0`), `version`, `updated_at` |
+| `reservations` | Pickup holds: code, store, customer, client id, status, `expires_at` |
+| `reservation_items` | Products and quantities in each reservation |
+| `idempotency_keys` | First response per key, so retries can't double-book |
+| `movements` | Every stock change: sale, restock, adjustment, reservation, release |
+| `notifications` | Back-in-stock alerts per browser |
+| `meta` | Seed time and data kind (`sample`) |
+
+## Environment variables
+
+**API** (`.env`, see [.env.example](.env.example); all optional)
+
+| Variable | Default | |
+|---|---|---|
+| `PORT` | `3000` | Render sets this automatically |
+| `HOST` | `0.0.0.0` | |
+| `DB_PATH` | `data/stockpulse.db` | `/var/data/stockpulse.db` on Render's disk |
+| `CORS_ORIGINS` | localhost:5173, GitHub Pages | Comma-separated |
+| `HOLD_MINUTES` | `120` | Reservation hold time |
+| `SEED_ON_START` | `true` | Seed sample data when the database is empty |
+| `LOG_LEVEL` | `info` | |
+
+**Web app** (Vite, built into the JavaScript, so never put secrets here; see [web/.env.example](web/.env.example))
+
+| Variable | |
+|---|---|
+| `VITE_API_URL` | API base URL. `web/.env.development` sets `http://localhost:3000`. Empty → offline demo. |
+| `VITE_BASE` | Build base path, default `/stockpulse/` for GitHub Pages |
+
+## Deployment
+
+### Frontend: GitHub Pages
+Every push to `main` runs [.github/workflows/pages.yml](.github/workflows/pages.yml): it builds with base path `/stockpulse/`, copies `index.html` to `404.html`, and publishes to https://katrine-daniel.github.io/stockpulse/. Routing uses `#/` URLs, so deep links work on Pages.
+
+One-time setup:
+1. **Settings → Pages → Source: GitHub Actions** (already done for this repo).
+2. After the API is deployed: **Settings → Secrets and variables → Actions → Variables → New repository variable** `VITE_API_URL` = your Render URL (e.g. `https://stockpulse-api.onrender.com`). Then re-run the Pages workflow. Until then, the live site runs the offline demo.
+
+### API: Render
+[render.yaml](render.yaml) is a Render Blueprint: Node 24, `npm ci --omit=dev`, `npm start`, health check `/health`, `HOST=0.0.0.0`, CORS for the Pages domain, and a 1 GB **persistent disk** at `/var/data` for the SQLite file.
+
+1. Render dashboard → **New → Blueprint** → connect this repository → apply.
+2. Wait for the deploy and open `https://<your-service>.onrender.com/health`. It should return `"status": "ok"`.
+3. Put that URL in the GitHub variable `VITE_API_URL` (above).
+
+**Plans and storage.** Render only gives persistent disks to **paid** instances, so the blueprint uses the `starter` plan. On the **free** plan (change `plan: free` and remove the `disk:` block), the API works but its database is **wiped on every deploy or restart** and re-seeded with sample data, and the service sleeps after inactivity: the first request can take about a minute. The frontend shows "Connecting…" and offers the offline demo meanwhile.
+
+If you later need several API instances or managed backups, move to PostgreSQL. The SQL is standard apart from SQLite pragmas, and all data access goes through `src/services.ts`.
+
+## Testing
+
+```bash
+npm test          # 41 tests
+npm run typecheck
+npm run build
+```
+
+`test/api.test.ts` (23 tests, real SQLite through Fastify) covers:
+- product search, filters, distance sorting, wildcard safety
+- inventory updates, validation, version conflicts, **stock never negative**
+- successful reservations, insufficient stock, all-or-nothing multi-item orders
+- **500 simultaneous requests for 50 units → exactly 50 succeed, stock ends at 0, no negative rows**
+- **duplicate requests with one Idempotency-Key → one reservation**; key reuse → 422; failed attempts replayed
+- cancellation restores stock exactly once; **expired holds** release stock; completed pickups can't be cancelled
+- back-in-stock alerts, analytics from the database, CORS, error shapes (404, invalid JSON)
+- **data persists after a restart** and isn't re-seeded
+
+`test/web-logic.test.ts` (18 tests) covers the shared logic and the simulator maths.
+
+CI ([ci.yml](.github/workflows/ci.yml)) runs typecheck, tests and build on every push.
+
+## Project structure
+
+```
+src/                 Fastify API
+  app.ts             routes, validation, CORS, errors, SSE
+  services.ts        database reads/writes and business rules
+  db.ts              connection + migrations
+  seed.ts            sample data (npm run db:seed)
+  config.ts          environment variables
+web/src/             React app
+  data/              shared sample catalogue: stores, products, seed generator
+  state/logic.ts     shared business rules (used by API and offline demo)
+  state/DemoStore.tsx  data provider: API mode with SSE, or offline demo
+  lib/api.ts         API client · lib/useRemote.ts search and analytics hooks
+  pages/             Shop, Stores, ProductDetail, Pickups, Retailer, Simulator, How it works
+test/                API and logic tests
+docs/                API reference, screenshots
+render.yaml          Render Blueprint · .github/workflows: CI and Pages
+```
+
+## Known limitations
+
+- **Sample data.** Stores, products, stock and sales history are fictional; "updated X ago" times start out simulated.
+- **No accounts.** "My pickups" and alerts are tied to a random browser id (`X-Client-Id`), not a login, and retailer actions aren't protected. Fine for a demo, not for production.
+- **Single instance.** SQLite on one disk suits one API instance. Scaling out would need PostgreSQL.
+- **Render free plan** has no persistent disk (data resets) and sleeps when idle; see [Deployment](#deployment).
+- **The map is a schematic** of the sample store coordinates, not a street map. Directions open Google Maps.
+- **The simulator** is a what-if model that runs in the browser; it doesn't use or change real stock.
+- The live site only uses the API after `VITE_API_URL` is set and the API is deployed; until then it shows the offline demo.
+
+Product photos: [Unsplash](https://unsplash.com) (Unsplash License), in `web/public/products/`.

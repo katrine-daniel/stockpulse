@@ -29,7 +29,8 @@ export function Logo() {
 }
 
 function ResetButton() {
-  const { reset } = useDemo();
+  const { reset, mode } = useDemo();
+  const online = mode === "api";
   const toast = useToast();
   const [open, setOpen] = useState(false);
   const box = useRef<HTMLDivElement>(null);
@@ -51,23 +52,23 @@ function ResetButton() {
     <div className="relative" ref={box}>
       <Button variant="ghost" size="sm" onClick={() => setOpen((o) => !o)} aria-expanded={open} aria-haspopup="dialog" aria-label="Reset demo data">
         <RotateCcw className="size-4" />
-        <span className="hidden lg:inline">Reset</span>
+        <span className="hidden lg:inline">{online ? "Refresh" : "Reset"}</span>
       </Button>
       {open && (
         <div role="dialog" aria-label="Reset demo data" className="absolute right-0 top-10 z-40 w-72 rounded-xl border border-slate-200 bg-white p-4 shadow-lg">
-          <p className="text-sm font-semibold text-slate-900">Reset all demo data?</p>
-          <p className="mt-1 text-sm text-slate-500">Stock levels, orders, pickups and alerts go back to how they started.</p>
+          <p className="text-sm font-semibold text-slate-900">{online ? "Reload data from the server?" : "Reset all demo data?"}</p>
+          <p className="mt-1 text-sm text-slate-500">{online ? "Fetches the latest stock, reservations and alerts. Server data is shared and isn't wiped from here; use npm run db:seed on the server to reset it." : "Stock levels, orders, pickups and alerts go back to how they started."}</p>
           <div className="mt-4 flex justify-end gap-2">
             <Button variant="ghost" size="sm" onClick={() => setOpen(false)}>Cancel</Button>
             <Button
               size="sm"
               onClick={() => {
-                reset();
+                void reset();
                 setOpen(false);
-                toast({ tone: "success", title: "Demo data reset", body: "Everything is back to the starting state." });
+                toast(online ? { tone: "success", title: "Reloading from the server" } : { tone: "success", title: "Demo data reset", body: "Everything is back to the starting state." });
               }}
             >
-              Reset data
+              {online ? "Reload" : "Reset data"}
             </Button>
           </div>
         </div>
@@ -77,7 +78,7 @@ function ResetButton() {
 }
 
 export function Layout({ active, children }: { active: string; children: ReactNode }) {
-  const { data } = useDemo();
+  const { data, mode, apiError, retry } = useDemo();
   const pickups = data.orders.filter((o) => o.mine && (o.status === "Reserved" || o.status === "Ready")).length;
 
   const badge = (key: string) =>
@@ -111,16 +112,24 @@ export function Layout({ active, children }: { active: string; children: ReactNo
           <div className="ml-auto flex items-center gap-1.5">
             <span
               className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-xs font-medium text-slate-600"
-              title="All data is fictional and stored only in this browser. No backend or API is used."
+              title={mode === "api" ? "Connected to the StockPulse API. Stores, products and stock are sample demo data stored in the server database." : "Offline demo: sample data stored only in this browser."}
             >
-              <span className="size-1.5 rounded-full bg-amber-500" />
-              Demo data
+              <span className={cx("size-1.5 rounded-full", mode === "api" ? "bg-teal-500" : mode === "connecting" ? "animate-pulse bg-slate-400" : "bg-amber-500")} />
+              {mode === "api" ? "Live API · sample data" : mode === "connecting" ? "Connecting…" : "Offline demo"}
             </span>
             <ResetButton />
           </div>
         </div>
       </header>
 
+      {mode === "offline" && apiError && (
+        <div className="border-b border-amber-200 bg-amber-50">
+          <div className="mx-auto flex max-w-7xl flex-wrap items-center gap-x-4 gap-y-1 px-4 py-2 text-sm text-amber-900 sm:px-6">
+            <span><strong className="font-semibold">Offline demo.</strong> {apiError === "You chose the offline demo." ? "You switched to local sample data." : "The StockPulse API isn't reachable right now, so you're seeing local sample data."} Changes are saved in this browser only.</span>
+            <button onClick={retry} className="font-semibold underline underline-offset-2 hover:text-amber-950">Try the API again</button>
+          </div>
+        </div>
+      )}
       <main className="flex-1 pb-20 lg:pb-0">{children}</main>
 
       <footer className="hidden border-t border-slate-200 bg-white lg:block">

@@ -74,16 +74,19 @@ export function ReserveDialog({ product, storeId, onClose }: { product: Product;
     if (!done && qty > maxQty) setQty(maxQty);
   }, [maxQty, qty, done]);
 
-  const submit = (e: FormEvent) => {
+  const submit = async (e: FormEvent) => {
     e.preventDefault();
     if (submitting) return;
     setSubmitting(true);
-    const r = reserve({ storeId: store, productId: product.id, qty, customer: name, slot });
+    setError(null);
+    const r = await reserve({ storeId: store, productId: product.id, qty, customer: name, slot });
     setSubmitting(false);
     if (!r.ok) {
       const alt = stores.find((s) => s.store.id !== store && s.qty >= qty);
       setError(
-        r.reason === "invalid"
+        r.reason === "error"
+          ? `Couldn't reserve: ${r.message} Nothing was held; try again in a moment.`
+          : r.reason === "invalid"
           ? "That reservation isn't valid. Check the quantity and try again."
           : r.available === 0
             ? `Someone just took the last unit at ${current.store.name}.${alt ? ` ${alt.store.name} (${km(alt.distance)}) still has ${alt.qty}.` : ""}`
@@ -139,8 +142,8 @@ export function ReserveDialog({ product, storeId, onClose }: { product: Product;
                 </div>
                 <button
                   className="mt-3 text-sm font-medium text-rose-700 hover:underline"
-                  onClick={() => {
-                    setOrderStatus(live.id, "Cancelled");
+                  onClick={async () => {
+                    if (await setOrderStatus(live.id, "Cancelled"))
                     toast({ tone: "info", title: "Reservation cancelled", body: "The items are back on the shelf." });
                   }}
                 >
@@ -213,7 +216,7 @@ export function ReserveDialog({ product, storeId, onClose }: { product: Product;
                 <p className="text-xs text-slate-500">Pay at pickup · held {HOLD_MINUTES / 60} h</p>
                 <p className="text-xl font-semibold tabular-nums">{inr(product.price * qty)}</p>
               </div>
-              <Button type="submit" disabled={current.qty === 0 || submitting}>Confirm reservation</Button>
+              <Button type="submit" disabled={current.qty === 0 || submitting}>{submitting ? "Reserving…" : "Confirm reservation"}</Button>
             </div>
           </form>
         )}
