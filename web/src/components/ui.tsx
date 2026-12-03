@@ -7,8 +7,34 @@ import {
 import type { LucideIcon } from "lucide-react";
 import { categoryById } from "../data/products.ts";
 import type { IconName, Product } from "../data/types.ts";
-import { cx } from "../lib/format.ts";
-import { stockStatus } from "../state/DemoStore.tsx";
+import { cx, timeAgo } from "../lib/format.ts";
+import { freshness, stockStatus } from "../state/logic.ts";
+
+const FRESH = {
+  fresh: { dot: "bg-teal-500", label: "Fresh count" },
+  recent: { dot: "bg-amber-400", label: "Counted recently" },
+  stale: { dot: "bg-slate-300", label: "Older count" },
+} as const;
+
+/** How recent a stock count is: teal under 30 min, amber under 3 h, grey older. */
+export function FreshnessTag({ updatedAt, className }: { updatedAt?: string; className?: string }) {
+  const f = freshness(updatedAt);
+  return (
+    <span className={cx("inline-flex items-center gap-1.5 text-xs text-slate-500", className)} title={`${FRESH[f].label}. Sample data: times are simulated.`}>
+      <span className={cx("size-1.5 shrink-0 rounded-full", FRESH[f].dot)} aria-hidden="true" />
+      {updatedAt ? `Updated ${timeAgo(updatedAt)}` : "Not counted yet"}
+    </span>
+  );
+}
+
+/** Marks numbers that come from the demo's sample data, not a real store. */
+export function SampleBadge({ children = "Sample data" }: { children?: ReactNode }) {
+  return (
+    <span className="inline-flex items-center gap-1 rounded border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[11px] font-medium text-amber-800">
+      {children}
+    </span>
+  );
+}
 
 const PRODUCT_ICONS: Record<IconName, LucideIcon> = {
   Apple, Banana, Bean, Carrot, Cherry, Citrus, Coffee, Cookie, Croissant, CupSoda, Cuboid, Droplet, Droplets, Egg,

@@ -10,8 +10,9 @@ import { href } from "../lib/router.ts";
 import { PageHeader } from "../components/Layout.tsx";
 import { Button, Card, EmptyState, Pill, ProductImage, SectionTitle, buttonClass } from "../components/ui.tsx";
 import { useToast } from "../components/Toast.tsx";
+import { HoldCountdown } from "../components/ReserveDialog.tsx";
 
-const STATUS_TONE = { Reserved: "brand", Ready: "green", Completed: "neutral", Cancelled: "rose" } as const;
+const STATUS_TONE = { Reserved: "brand", Ready: "green", Completed: "neutral", Cancelled: "rose", Expired: "amber" } as const;
 
 function PickupCard({ order }: { order: Order }) {
   const { setOrderStatus } = useDemo();
@@ -47,6 +48,7 @@ function PickupCard({ order }: { order: Order }) {
       <div className="mt-4 space-y-1 border-t border-slate-100 pt-3 text-sm text-slate-600">
         <p className="flex items-center gap-2"><MapPin className="size-4 text-slate-400" />{store.name}, {store.area}</p>
         {order.pickupSlot && <p className="flex items-center gap-2"><Clock className="size-4 text-slate-400" />{order.pickupSlot}</p>}
+        {active && order.expiresAt && <HoldCountdown order={order} className="text-sm" />}
       </div>
       <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
         <p className="text-sm"><span className="text-slate-500">Pay at store </span><span className="font-semibold tabular-nums">{inr(total)}</span></p>
@@ -80,7 +82,7 @@ export function Pickups() {
   const toast = useToast();
   const mine = data.orders.filter((o) => o.mine);
   const active = mine.filter((o) => o.status === "Reserved" || o.status === "Ready");
-  const past = mine.filter((o) => o.status === "Completed" || o.status === "Cancelled");
+  const past = mine.filter((o) => o.status === "Completed" || o.status === "Cancelled" || o.status === "Expired");
 
   return (
     <div className="mx-auto max-w-7xl px-4 py-8 sm:px-6">

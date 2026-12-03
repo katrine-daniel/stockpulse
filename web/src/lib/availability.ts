@@ -1,7 +1,7 @@
 import { PRODUCTS } from "../data/products.ts";
 import { STORES } from "../data/stores.ts";
 import { invKey } from "../data/seed.ts";
-import type { DemoData } from "../state/DemoStore.tsx";
+import type { DemoData } from "../state/logic.ts";
 import type { Locality, Product, Store } from "../data/types.ts";
 import { distanceKm } from "./format.ts";
 

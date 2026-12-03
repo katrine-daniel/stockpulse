@@ -8,7 +8,7 @@ import { href } from "../lib/router.ts";
 import { LocalityPicker } from "./Shop.tsx";
 import { ProductCard } from "../components/ProductCard.tsx";
 import { ReserveDialog } from "../components/ReserveDialog.tsx";
-import { Button, Card, EmptyState, ProductImage, SectionTitle, StockBadge, Stars, buttonClass } from "../components/ui.tsx";
+import { Button, Card, EmptyState, ProductImage, SampleBadge, SectionTitle, StockBadge, Stars, buttonClass } from "../components/ui.tsx";
 import { useToast } from "../components/Toast.tsx";
 
 export function ProductDetail({ id }: { id: string }) {
@@ -102,8 +102,8 @@ export function ProductDetail({ id }: { id: string }) {
                 <h2 className="text-base font-bold">Availability near {locality.name}</h2>
                 <p className="text-sm text-slate-500">In stock at {inStock.length} of {avail.length} stores</p>
               </div>
-              <span className="inline-flex items-center gap-1.5 text-xs text-teal-700">
-                <span className="size-1.5 animate-pulse rounded-full bg-teal-500" /> Live counts
+              <span className="inline-flex items-center">
+                <SampleBadge />
               </span>
             </div>
             <ul className="divide-y divide-slate-100">
@@ -144,7 +144,7 @@ export function ProductDetail({ id }: { id: string }) {
       )}
 
       {reserving && (
-        <ReserveDialog product={product} store={reserving.store} distance={reserving.distance} onClose={() => setReserving(null)} />
+        <ReserveDialog product={product} storeId={reserving.store.id} onClose={() => setReserving(null)} />
       )}
     </div>
   );

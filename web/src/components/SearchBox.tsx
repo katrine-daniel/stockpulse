@@ -1,0 +1,131 @@
+import { useId, useMemo, useRef, useState } from "react";
+import { LayoutGrid, Search, TrendingUp, X } from "lucide-react";
+import { CATEGORIES, PRODUCTS } from "../data/products.ts";
+import type { CategoryId, Product } from "../data/types.ts";
+import { useDemo } from "../state/DemoStore.tsx";
+import { nearestInStock } from "../lib/availability.ts";
+import { cx, km } from "../lib/format.ts";
+import { go } from "../lib/router.ts";
+import { ProductImage } from "./ui.tsx";
+
+type Suggestion =
+  | { kind: "product"; product: Product }
+  | { kind: "category"; id: CategoryId; name: string }
+  | { kind: "popular"; product: Product };
+
+/** Product search with live suggestions. Arrow keys move, Enter opens, Esc closes. */
+export function SearchBox({ value, onChange, onCategory, popular }: { value: string; onChange: (v: string) => void; onCategory: (id: CategoryId) => void; popular: Product[] }) {
+  const { data, locality } = useDemo();
+  const [open, setOpen] = useState(false);
+  const [active, setActive] = useState(-1);
+  const listId = useId();
+  const input = useRef<HTMLInputElement>(null);
+
+  const items = useMemo<Suggestion[]>(() => {
+    const q = value.trim().toLowerCase();
+    if (!q) return popular.slice(0, 5).map((product) => ({ kind: "popular", product }));
+    const cats = CATEGORIES.filter((c) => c.name.toLowerCase().includes(q)).map((c) => ({ kind: "category" as const, id: c.id, name: c.name }));
+    const prods = PRODUCTS.filter((p) => `${p.name} ${p.brand}`.toLowerCase().includes(q))
+      .sort((a, b) => Number(!a.name.toLowerCase().startsWith(q)) - Number(!b.name.toLowerCase().startsWith(q)))
+      .slice(0, 6)
+      .map((product) => ({ kind: "product" as const, product }));
+    return [...prods, ...cats.slice(0, 2)];
+  }, [value, popular]);
+
+  const pick = (s: Suggestion) => {
+    setOpen(false);
+    if (s.kind === "category") {
+      onChange("");
+      onCategory(s.id);
+    } else go("product", s.product.id);
+  };
+
+  const showList = open && items.length > 0;
+
+  return (
+    <div className="relative flex-1">
+      <Search className="pointer-events-none absolute left-4 top-1/2 size-5 -translate-y-1/2 text-slate-400" />
+      <input
+        ref={input}
+        id="shop-search"
+        type="search"
+        role="combobox"
+        aria-expanded={showList}
+        aria-controls={listId}
+        aria-activedescendant={active >= 0 ? `${listId}-${active}` : undefined}
+        autoComplete="off"
+        className="h-13 w-full bg-transparent pl-12 pr-10 text-base [&::-webkit-search-cancel-button]:appearance-none text-slate-900 placeholder:text-slate-400 focus:outline-none"
+        placeholder="Search for milk, atta, sunscreen…"
+        value={value}
+        onChange={(e) => {
+          onChange(e.target.value);
+          setOpen(true);
+          setActive(-1);
+        }}
+        onFocus={() => setOpen(true)}
+        onBlur={() => setTimeout(() => setOpen(false), 120)}
+        onKeyDown={(e) => {
+          if (e.key === "ArrowDown") {
+            e.preventDefault();
+            setOpen(true);
+            setActive((a) => Math.min(items.length - 1, a + 1));
+          } else if (e.key === "ArrowUp") {
+            e.preventDefault();
+            setActive((a) => Math.max(-1, a - 1));
+          } else if (e.key === "Enter") {
+            if (showList && active >= 0) pick(items[active]);
+            else setOpen(false);
+          } else if (e.key === "Escape") setOpen(false);
+        }}
+        aria-label="Search products"
+      />
+      {value && (
+        <button className="absolute right-3 top-1/2 -translate-y-1/2 rounded-md p-1 text-slate-400 hover:text-slate-700" onClick={() => { onChange(""); input.current?.focus(); }} aria-label="Clear search">
+          <X className="size-4" />
+        </button>
+      )}
+
+      {showList && (
+        <ul id={listId} role="listbox" className="absolute inset-x-0 top-full z-30 mt-2 overflow-hidden rounded-lg border border-slate-200 bg-white py-1 shadow-lg">
+          {!value.trim() && <li className="px-4 pb-1 pt-2 text-xs font-medium text-slate-400">Popular near {locality.name}</li>}
+          {items.map((s, i) => {
+            const p = s.kind === "category" ? null : s.product;
+            const near = p ? nearestInStock(p.id, data, locality) : undefined;
+            return (
+              <li
+                key={s.kind === "category" ? s.id : `${s.kind}-${s.product.id}`}
+                id={`${listId}-${i}`}
+                role="option"
+                aria-selected={active === i}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => pick(s)}
+                onMouseEnter={() => setActive(i)}
+                className={cx("flex cursor-pointer items-center gap-3 px-4 py-2", active === i && "bg-slate-50")}
+              >
+                {s.kind === "category" ? (
+                  <>
+                    <span className="grid size-9 place-items-center rounded-md bg-slate-100"><LayoutGrid className="size-4 text-slate-500" /></span>
+                    <span className="flex-1 text-sm text-slate-800">{s.name}</span>
+                    <span className="text-xs text-slate-400">Category</span>
+                  </>
+                ) : (
+                  <>
+                    <ProductImage product={s.product} size="sm" className="size-9" />
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-sm font-medium text-slate-900">{s.product.name}</span>
+                      <span className="block truncate text-xs text-slate-500">{s.product.brand} · {s.product.unit}</span>
+                    </span>
+                    {s.kind === "popular" && <TrendingUp className="size-4 text-slate-300" />}
+                    <span className={cx("shrink-0 text-xs font-medium", near ? "text-teal-700" : "text-rose-600")}>
+                      {near ? `${near.qty} at ${km(near.distance)}` : "Out of stock"}
+                    </span>
+                  </>
+                )}
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </div>
+  );
+}

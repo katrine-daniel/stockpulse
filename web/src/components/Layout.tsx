@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { FlaskConical, Info, LayoutDashboard, PackageCheck, RotateCcw, Search } from "lucide-react";
+import { FlaskConical, Info, LayoutDashboard, MapPin, PackageCheck, RotateCcw, Search } from "lucide-react";
 import { useDemo } from "../state/DemoStore.tsx";
 import { href } from "../lib/router.ts";
 import { cx } from "../lib/format.ts";
@@ -8,6 +8,7 @@ import { useToast } from "./Toast.tsx";
 
 const NAV = [
   { key: "shop", path: "", label: "Shop", icon: Search },
+  { key: "stores", path: "stores", label: "Stores", icon: MapPin },
   { key: "pickups", path: "pickups", label: "Pickups", icon: PackageCheck },
   { key: "retailer", path: "retailer", label: "Retailer", icon: LayoutDashboard },
   { key: "simulator", path: "simulator", label: "Simulator", icon: FlaskConical },
@@ -17,8 +18,8 @@ const NAV = [
 export function Logo() {
   return (
     <a href={href()} className="flex items-center gap-2 rounded-md" aria-label="StockPulse home">
-      <span className="grid size-8 place-items-center rounded-lg bg-brand-800">
-        <svg viewBox="0 0 24 24" className="size-[18px] text-teal-300" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <span className="grid size-8 place-items-center rounded-lg bg-brand-700">
+        <svg viewBox="0 0 24 24" className="size-[18px] text-teal-400" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
           <path d="M3 13h4l2.5-6 4 11 2.5-5H21" />
         </svg>
       </span>
@@ -89,7 +90,7 @@ export function Layout({ active, children }: { active: string; children: ReactNo
       <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur">
         <div className="mx-auto flex h-15 max-w-7xl items-center gap-6 px-4 sm:px-6">
           <Logo />
-          <nav className="hidden h-full items-stretch gap-1 md:flex" aria-label="Main">
+          <nav className="hidden h-full items-stretch gap-1 lg:flex" aria-label="Main">
             {NAV.map(({ key, path, label }) => (
               <a
                 key={key}
@@ -120,9 +121,9 @@ export function Layout({ active, children }: { active: string; children: ReactNo
         </div>
       </header>
 
-      <main className="flex-1 pb-20 md:pb-0">{children}</main>
+      <main className="flex-1 pb-20 lg:pb-0">{children}</main>
 
-      <footer className="hidden border-t border-slate-200 bg-white md:block">
+      <footer className="hidden border-t border-slate-200 bg-white lg:block">
         <div className="mx-auto flex max-w-7xl items-center justify-between gap-4 px-6 py-5 text-sm text-slate-500">
           <p>StockPulse · fictional Gurgaon stores and data, stored in your browser</p>
           <a className="font-medium text-slate-700 hover:text-brand-700" href="https://github.com/katrine-daniel/stockpulse" target="_blank" rel="noreferrer">
@@ -133,7 +134,7 @@ export function Layout({ active, children }: { active: string; children: ReactNo
 
       {/* Mobile: thumb-friendly bottom tab bar. */}
       <nav
-        className="fixed inset-x-0 bottom-0 z-30 grid grid-cols-5 border-t border-slate-200 bg-white pb-[env(safe-area-inset-bottom)] md:hidden"
+        className="fixed inset-x-0 bottom-0 z-30 grid grid-cols-6 border-t border-slate-200 bg-white pb-[env(safe-area-inset-bottom)] lg:hidden"
         aria-label="Main mobile"
       >
         {NAV.map(({ key, path, label, icon: Icon }) => (

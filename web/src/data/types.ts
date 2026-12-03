@@ -60,7 +60,7 @@ export interface Locality {
 /** Stock per store and product, keyed "storeId:productId". */
 export type Inventory = Record<string, number>;
 
-export type OrderStatus = "Reserved" | "Ready" | "Completed" | "Cancelled";
+export type OrderStatus = "Reserved" | "Ready" | "Completed" | "Cancelled" | "Expired";
 
 export interface OrderLine {
   productId: string;
@@ -80,6 +80,8 @@ export interface Order {
   mine: boolean;
   pickupSlot?: string;
   createdAt: string;
+  /** Pickup holds release their units back to the shelf after this time. */
+  expiresAt?: string;
 }
 
 export type MovementType = "sale" | "restock" | "adjustment" | "reservation" | "release";

@@ -2,7 +2,7 @@ import { useState } from "react";
 import { cx } from "../lib/format.ts";
 
 /** Grouped bars: units sold vs units restocked per day. Hand-drawn SVG, scaled to the largest value. */
-export function MovementChart({ days }: { days: { label: string; sold: number; restocked: number }[] }) {
+export function MovementChart({ days }: { days: { label: string; sold: number; restocked: number; revenue?: number }[] }) {
   const [hover, setHover] = useState<number | null>(null);
   const W = 560, H = 220, padL = 36, padB = 28, padT = 12;
   const max = Math.max(10, ...days.flatMap((d) => [d.sold, d.restocked]));
@@ -28,7 +28,7 @@ export function MovementChart({ days }: { days: { label: string; sold: number; r
             <g key={d.label} onMouseEnter={() => setHover(i)} onMouseLeave={() => setHover(null)}>
               <rect x={padL + groupW * i} y={padT} width={groupW} height={H - padT - padB} className={hover === i ? "fill-slate-100" : "fill-transparent"} />
               <rect x={cxm - barW - 2} y={y(d.sold)} width={barW} height={y(0) - y(d.sold)} rx={3} className="fill-brand-700" />
-              <rect x={cxm + 2} y={y(d.restocked)} width={barW} height={y(0) - y(d.restocked)} rx={3} className="fill-teal-400" />
+              <rect x={cxm + 2} y={y(d.restocked)} width={barW} height={y(0) - y(d.restocked)} rx={3} className="fill-teal-500" />
               <text x={cxm} y={H - 8} textAnchor="middle" className={cx("text-[11px]", i === days.length - 1 ? "fill-slate-800 font-semibold" : "fill-slate-500")}>
                 {d.label}
               </text>
@@ -43,12 +43,13 @@ export function MovementChart({ days }: { days: { label: string; sold: number; r
         >
           <p className="font-semibold text-slate-900">{days[hover].label}</p>
           <p className="text-slate-600"><span className="mr-1 inline-block size-2 rounded-sm bg-brand-700" />Sold {days[hover].sold}</p>
-          <p className="text-slate-600"><span className="mr-1 inline-block size-2 rounded-sm bg-teal-400" />Restocked {days[hover].restocked}</p>
+          <p className="text-slate-600"><span className="mr-1 inline-block size-2 rounded-sm bg-teal-500" />Restocked {days[hover].restocked}</p>
+          {days[hover].revenue !== undefined && <p className="mt-1 border-t border-slate-100 pt-1 text-slate-600">Sales ₹{Math.round(days[hover].revenue!).toLocaleString("en-IN")}</p>}
         </div>
       )}
       <div className="mt-2 flex gap-4 text-xs text-slate-500">
         <span className="inline-flex items-center gap-1.5"><span className="size-2.5 rounded-sm bg-brand-700" />Units sold & reserved</span>
-        <span className="inline-flex items-center gap-1.5"><span className="size-2.5 rounded-sm bg-teal-400" />Units restocked</span>
+        <span className="inline-flex items-center gap-1.5"><span className="size-2.5 rounded-sm bg-teal-500" />Units restocked</span>
       </div>
     </div>
   );
@@ -123,5 +124,32 @@ export function HBars({ rows, format }: { rows: { label: string; value: number }
         </li>
       ))}
     </ul>
+  );
+}
+
+/** Stock level over the last days as a small area chart, with the reorder level as a dashed line. */
+export function HistoryChart({ points, reorderLevel, labels }: { points: number[]; reorderLevel?: number; labels: string[] }) {
+  const W = 420, H = 140, L = 30, R = 8, T = 10, B = 22;
+  const top = Math.max(4, ...points, reorderLevel ?? 0) * 1.15;
+  const x = (i: number) => L + ((W - L - R) * i) / Math.max(1, points.length - 1);
+  const y = (v: number) => T + (H - T - B) * (1 - v / top);
+  const line = points.map((v, i) => `${i ? "L" : "M"}${x(i).toFixed(1)},${y(v).toFixed(1)}`).join("");
+  const area = `${line}L${x(points.length - 1)},${y(0)}L${x(0)},${y(0)}Z`;
+  return (
+    <svg viewBox={`0 0 ${W} ${H}`} className="w-full" role="img" aria-label={`Stock level over ${points.length} days, now ${points.at(-1)}`}>
+      <line x1={L} x2={W - R} y1={y(0)} y2={y(0)} className="stroke-slate-200" />
+      <text x={L - 6} y={y(0) + 4} textAnchor="end" className="fill-slate-400 text-[10px]">0</text>
+      <text x={L - 6} y={y(Math.round(top / 1.15)) + 4} textAnchor="end" className="fill-slate-400 text-[10px] tabular-nums">{Math.round(top / 1.15)}</text>
+      {reorderLevel !== undefined && (
+        <>
+          <line x1={L} x2={W - R} y1={y(reorderLevel)} y2={y(reorderLevel)} className="stroke-amber-400" strokeDasharray="4 4" />
+          <text x={W - R} y={y(reorderLevel) - 4} textAnchor="end" className="fill-amber-600 text-[10px]">Reorder at {reorderLevel}</text>
+        </>
+      )}
+      <path d={area} className="fill-teal-500/10" />
+      <path d={line} className="fill-none stroke-teal-600" strokeWidth={2} strokeLinejoin="round" />
+      {points.map((v, i) => <circle key={i} cx={x(i)} cy={y(v)} r={i === points.length - 1 ? 3.5 : 2} className="fill-teal-600" />)}
+      {labels.map((l, i) => <text key={i} x={x(i)} y={H - 6} textAnchor="middle" className="fill-slate-400 text-[10px]">{l}</text>)}
+    </svg>
   );
 }

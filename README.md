@@ -23,28 +23,34 @@ npm install
 npm run dev        # open http://localhost:5173
 ```
 
-Everything runs in the browser with realistic dummy data: **5 fictional stores in Gurgaon, 30 products in 7 categories, sample orders and 7 days of stock history**. Changes are saved to `localStorage`, and **Reset** in the header puts everything back. The design uses one navy brand colour, teal for "in stock", and works from phone to desktop (bottom tab bar on phones).
+Everything runs in the browser with realistic dummy data: **5 fictional stores in Gurgaon, 30 products in 7 categories, sample orders and 7 days of stock history**. Changes are saved to `localStorage`, and **Reset** in the header puts everything back. Sample numbers are labelled as sample data throughout; nothing claims to be live. Design: deep navy `#172B3A`, teal `#16A6A0` for availability, `#F8F9F7` background, Inter, from phone to desktop (bottom tab bar below laptop width).
 
 **Shopper app (the landing page)**
-- One search bar with your Gurgaon locality built in, category tabs, "in stock only" filter and sorting
-- Product cards with photos, price, the nearest store that has it, distance, stock count, last update time and a bar per store
-- Reserve for pickup straight from the card or the product page; you get a pickup code and the units come off the shelf count
-- Clear In stock / Low stock / Out of stock states, back-in-stock alerts and in-stock alternatives
-- **Pickups** lists active reservations (cancel returns the units) and alerts
+- "Know it's in stock before you go." Search with live suggestions (keyboard friendly), Gurgaon locality picker, categories and "Popular near you"
+- Product cards with photo, price, status, quantity, nearest store, distance, a **freshness indicator** (how recent the count is) and Reserve for pickup
+- Product page with store-wise availability and in-stock alternatives when it's sold out
+- **Reservations**: pick a store and quantity, get a pickup code and a **live countdown**; holds expire after 2 hours and the units go back on the shelf. Cancel any time
+- Back-in-stock alerts, and **Pickups** lists active, past and expired reservations
+
+**Stores**
+- List view and a schematic map view of the five sample stores, with distance from your chosen area, opening hours and open/closed status, stock on hand, last update and a **Directions** link (opens Google Maps)
+- "Check stock of" a product to see its count at every store on the map
 
 **Retailer dashboard**
-- KPIs: total products, inventory value, low-stock products, pending pickups
-- Restock alerts for every item at or below its reorder level, with one-tap or "restock all"
-- Inventory table with search, category and status filters and inline quantity editing (card list on tablets and phones)
-- Recent orders (mark ready, complete, cancel), 7-day stock movement chart, shelf health and value by category
-- Every change shows up immediately in the shopper app. Try it: turn on an alert for Greek Yogurt, restock it here, and watch the alert fire.
+- KPIs: total products, total inventory, low-stock items, pending reservations
+- **Smart restock recommendations** from the last 7 days of sales: days of cover and a suggested quantity that covers a week
+- Sales and stock chart with weekly revenue, top sellers, shelf health and value by category
+- Inventory table with search, filters, inline editing and validation; **per-product history panel** (7-day stock chart, sales rate, every change)
+- Recent orders (mark ready, complete, cancel). Every change shows up immediately in the shopper app
 
-**Stockout simulator**
-- Set the number of stores, starting stock per store, number of shoppers and units each shopper wants
-- The same crowd runs through both scenarios side by side: **without StockPulse** (shoppers trust last night's count and travel) and **with StockPulse** (live counts send them to a store that has it)
-- Compares purchases, wasted store visits, stockout rate and stores with stock, plus a chart over the run
+**Stockout impact simulator**
+- Choose a product and set stores, inventory, customer demand and units per customer
+- Runs the same crowd **without** StockPulse (stale counts) and **with** it (live counts)
+- Shows fulfilment rate, missed customers, lost sales, **revenue lost in ₹**, wasted trips and stock stranded in the wrong store, with before/after charts. All calculated from the inputs in `web/src/lib/simulator.ts`
 
 **How it works** (`#/about`) explains the problem, the approach and the tech stack.
+
+**Reservation safety in the demo.** All state changes go through one pure reducer (`web/src/state/logic.ts`) and are applied to the latest state synchronously, so two reservations in the same moment can't both take the last unit. 18 tests in `test/web-logic.test.ts` cover this, plus expiry, cancellation, alerts, restock maths and the simulator.
 
 Product photos are from [Unsplash](https://unsplash.com) (Unsplash License), stored in `web/public/products/`. If a photo fails to load, the card falls back to a category icon.
 
@@ -53,10 +59,10 @@ Product photos are from [Unsplash](https://unsplash.com) (Unsplash License), sto
 ```
 web/src/
   data/         stores, products, seed inventory/orders/history (TypeScript, deterministic)
-  state/        DemoStore: one reducer for inventory, orders, movements and alerts, persisted to localStorage
-  lib/          availability (nearest store, alternatives), formatting, hash router
-  components/   layout, UI primitives, hand-built SVG charts, reserve dialog, toasts
-  pages/        Shop (landing), ProductDetail, Pickups, Retailer, Simulator, Home ("How it works")
+  state/        logic.ts: pure reducer and business rules (tested); DemoStore.tsx: React provider + localStorage
+  lib/          simulator (stockout impact), availability, formatting, countdown, hash router
+  components/   layout, UI primitives, search with suggestions, SVG charts, reserve dialog, toasts, error boundary
+  pages/        Shop (landing), Stores, ProductDetail, Pickups, Retailer, Simulator, Home ("How it works")
 web/public/products/   product photos
 ```
 
@@ -71,7 +77,7 @@ Uses Node's built-in SQLite and creates dummy data on first start.
 ```bash
 npm start          # open http://localhost:4000 for the live dashboard
 npm run dev:api    # same, restarting on file changes
-npm test           # 9 tests, including the 500-buyer race
+npm test           # 27 tests: the API (incl. the 500-buyer race) and the demo logic
 npm run seed       # reset the dummy data
 ```
 

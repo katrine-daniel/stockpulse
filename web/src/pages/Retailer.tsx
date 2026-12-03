@@ -1,49 +1,57 @@
 import { useEffect, useMemo, useState } from "react";
 import {
-  ArrowDownRight, ArrowUpRight, Boxes, CircleCheck, IndianRupee, Minus, PackageCheck, Plus, RefreshCw, Search, Store as StoreIcon, TriangleAlert,
+  ArrowDownRight, ArrowUpRight, Boxes, ChevronRight, CircleCheck, History, Layers, Minus, PackageCheck, Plus, RefreshCw, Search, Store as StoreIcon, TriangleAlert, X,
 } from "lucide-react";
 import { CATEGORIES, PRODUCTS, categoryById, productById } from "../data/products.ts";
 import { STORES, storeById } from "../data/stores.ts";
 import type { CategoryId, MovementType, Product } from "../data/types.ts";
-import { stockStatus, useDemo } from "../state/DemoStore.tsx";
+import { useDemo } from "../state/DemoStore.tsx";
+import { dailySales, restockSuggestions, salesByDay, stockHistory, stockStatus, topProducts } from "../state/logic.ts";
 import { clockTime, compactInr, cx, inr, num, timeAgo } from "../lib/format.ts";
 import { PageHeader } from "../components/Layout.tsx";
-import { HBars, HealthDonut, MovementChart } from "../components/Charts.tsx";
-import { Button, Card, EmptyState, Pill, ProductImage, Segmented, SectionTitle, Stat, StockBadge, inputBase, inputClass } from "../components/ui.tsx";
+import { HBars, HealthDonut, HistoryChart, MovementChart } from "../components/Charts.tsx";
+import { Button, Card, EmptyState, FreshnessTag, Pill, ProductImage, SampleBadge, Segmented, SectionTitle, Stat, StockBadge, inputBase, inputClass } from "../components/ui.tsx";
 import { useToast } from "../components/Toast.tsx";
 
 type Scope = "all" | string;
 type StatusFilter = "all" | "low" | "out";
-type OrderFilter = "open" | "all" | "Completed" | "Cancelled";
+type OrderFilter = "open" | "all" | "Completed" | "Cancelled" | "Expired";
 
 function QtyEditor({ storeId, product }: { storeId: string; product: Product }) {
   const { qty, setStock } = useDemo();
   const current = qty(storeId, product.id);
   const [draft, setDraft] = useState(String(current));
+  const [error, setError] = useState(false);
   useEffect(() => setDraft(String(current)), [current]);
 
-  const commit = (value: number) => {
-    const v = Math.max(0, Math.min(9999, Math.round(value)));
-    if (Number.isFinite(v) && v !== current) setStock(storeId, product.id, v);
-    else setDraft(String(current));
+  const commit = (raw: string) => {
+    const v = Number(raw);
+    if (raw === "" || !Number.isInteger(v) || v < 0 || v > 9999) {
+      setError(true);
+      setDraft(String(current));
+      setTimeout(() => setError(false), 1500);
+      return;
+    }
+    if (v !== current) setStock(storeId, product.id, v);
   };
 
   return (
-    <div className="inline-flex items-center rounded-md border border-slate-300 bg-white">
-      <button className="grid size-8 place-items-center text-slate-500 hover:text-brand-700 disabled:text-slate-300" disabled={current <= 0} onClick={() => commit(current - 1)} aria-label={`Remove one ${product.name}`}>
+    <div className={cx("inline-flex items-center rounded-md border bg-white", error ? "border-rose-400" : "border-slate-300")} title={error ? "Enter a whole number from 0 to 9999" : undefined}>
+      <button className="grid size-8 place-items-center text-slate-500 hover:text-brand-700 disabled:text-slate-300" disabled={current <= 0} onClick={() => commit(String(current - 1))} aria-label={`Remove one ${product.name}`}>
         <Minus className="size-3.5" />
       </button>
       <input
         id={`qty-${storeId}-${product.id}`}
         inputMode="numeric"
         aria-label={`Quantity of ${product.name}`}
+        aria-invalid={error}
         className="h-8 w-11 border-x border-slate-200 bg-transparent text-center text-sm font-semibold tabular-nums focus:outline-none"
         value={draft}
         onChange={(e) => setDraft(e.target.value.replace(/[^0-9]/g, "").slice(0, 4))}
-        onBlur={() => commit(Number(draft || 0))}
+        onBlur={() => commit(draft)}
         onKeyDown={(e) => e.key === "Enter" && (e.target as HTMLInputElement).blur()}
       />
-      <button className="grid size-8 place-items-center text-slate-500 hover:text-brand-700" onClick={() => commit(current + 1)} aria-label={`Add one ${product.name}`}>
+      <button className="grid size-8 place-items-center text-slate-500 hover:text-brand-700" onClick={() => commit(String(current + 1))} aria-label={`Add one ${product.name}`}>
         <Plus className="size-3.5" />
       </button>
     </div>
@@ -51,10 +59,69 @@ function QtyEditor({ storeId, product }: { storeId: string; product: Product }) 
 }
 
 const MOVE_LABEL: Record<MovementType, string> = {
-  sale: "Sale", restock: "Restock", adjustment: "Count adjusted", reservation: "Reserved for pickup", release: "Pickup cancelled",
+  sale: "Sale", restock: "Restock", adjustment: "Count adjusted", reservation: "Reserved for pickup", release: "Hold released",
 };
 
-const ORDER_TONE = { Reserved: "brand", Ready: "green", Completed: "neutral", Cancelled: "rose" } as const;
+const ORDER_TONE = { Reserved: "brand", Ready: "green", Completed: "neutral", Cancelled: "rose", Expired: "amber" } as const;
+
+/** Side panel: one product's stock over 7 days, its sales rate and every recent change. */
+function ProductHistory({ product, storeIds, onClose }: { product: Product; storeIds: string[]; onClose: () => void }) {
+  const { data } = useDemo();
+  const now = Date.now();
+  const h = useMemo(() => stockHistory(data, product.id, storeIds, now), [data, product.id, storeIds.join()]);
+  const perDay = storeIds.reduce((n, s) => n + dailySales(data, s, product.id, now), 0);
+  const onHand = h.points.at(-1)?.level ?? 0;
+  const labels = h.points.map((_, i) => (i === h.points.length - 1 ? "Today" : new Date(now - (h.points.length - 1 - i) * 86_400_000).toLocaleDateString("en-IN", { weekday: "short" })));
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
+  return (
+    <div className="fixed inset-0 z-50 flex justify-end bg-slate-950/30" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+      <aside role="dialog" aria-modal="true" aria-labelledby="history-title" className="flex h-full w-full max-w-md flex-col bg-white shadow-2xl">
+        <div className="flex items-start gap-3 border-b border-slate-100 p-5">
+          <ProductImage product={product} size="sm" />
+          <div className="min-w-0 flex-1">
+            <h2 id="history-title" className="font-semibold">{product.name}</h2>
+            <p className="text-sm text-slate-500">{product.sku} · {storeIds.length === 1 ? storeById(storeIds[0]).name : "All stores"}</p>
+          </div>
+          <button onClick={onClose} className="rounded-md p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700" aria-label="Close"><X className="size-5" /></button>
+        </div>
+        <dl className="grid grid-cols-3 gap-px border-b border-slate-100 bg-slate-100 [&>div]:bg-white">
+          <div className="px-5 py-3"><dt className="text-xs text-slate-500">On hand</dt><dd className="text-lg font-semibold tabular-nums">{onHand}</dd></div>
+          <div className="px-5 py-3"><dt className="text-xs text-slate-500">Sells per day</dt><dd className="text-lg font-semibold tabular-nums">{perDay.toFixed(1)}</dd></div>
+          <div className="px-5 py-3"><dt className="text-xs text-slate-500">Days of cover</dt><dd className="text-lg font-semibold tabular-nums">{perDay > 0 ? (onHand / perDay).toFixed(1) : "–"}</dd></div>
+        </dl>
+        <div className="border-b border-slate-100 p-5">
+          <p className="text-sm font-medium text-slate-700">Stock level, last 7 days</p>
+          <div className="mt-2"><HistoryChart points={h.points.map((p) => p.level)} reorderLevel={product.reorderLevel * storeIds.length} labels={labels} /></div>
+        </div>
+        <div className="flex items-center justify-between px-5 pb-2 pt-4">
+          <p className="text-sm font-medium text-slate-700">Stock changes</p>
+          <SampleBadge />
+        </div>
+        <ul className="flex-1 divide-y divide-slate-100 overflow-y-auto">
+          {h.moves.length === 0 && <li className="p-8 text-center text-sm text-slate-500">No changes in the last week.</li>}
+          {h.moves.slice(0, 40).map((m) => (
+            <li key={m.id} className="flex items-center gap-3 px-5 py-2.5">
+              <span className={cx("grid size-7 shrink-0 place-items-center rounded-md", m.delta > 0 ? "bg-teal-50 text-teal-700" : "bg-slate-100 text-slate-500")}>
+                {m.delta > 0 ? <ArrowUpRight className="size-4" /> : <ArrowDownRight className="size-4" />}
+              </span>
+              <div className="min-w-0 flex-1">
+                <p className="truncate text-sm text-slate-900">{MOVE_LABEL[m.type]}{storeIds.length > 1 && ` · ${storeById(m.storeId).area}`}</p>
+                <p className="truncate text-xs text-slate-500">{timeAgo(m.at)}{m.note ? ` · ${m.note}` : ""}</p>
+              </div>
+              <span className={cx("text-sm font-semibold tabular-nums", m.delta > 0 ? "text-teal-700" : "text-slate-600")}>{m.delta > 0 ? "+" : ""}{m.delta}</span>
+            </li>
+          ))}
+        </ul>
+      </aside>
+    </div>
+  );
+}
 
 export function Retailer() {
   const { data, qty, restock, setOrderStatus } = useDemo();
@@ -64,9 +131,11 @@ export function Retailer() {
   const [category, setCategory] = useState<CategoryId | "all">("all");
   const [status, setStatus] = useState<StatusFilter>("all");
   const [orderFilter, setOrderFilter] = useState<OrderFilter>("open");
+  const [historyFor, setHistoryFor] = useState<Product | null>(null);
 
   const stores = scope === "all" ? STORES : [storeById(scope)];
-  const storeIds = new Set(stores.map((s) => s.id));
+  const storeIds = stores.map((s) => s.id);
+  const idSet = new Set(storeIds);
   const single = scope !== "all";
 
   const rows = useMemo(
@@ -76,20 +145,15 @@ export function Retailer() {
         const onHand = perStore.reduce((a, b) => a + b, 0);
         const storesOut = perStore.filter((q) => q === 0).length;
         const st = !single ? (onHand === 0 ? "out" : storesOut > 0 || onHand <= p.reorderLevel * stores.length ? "low" : "ok") : stockStatus(onHand, p.reorderLevel);
-        return { p, onHand, storesOut, status: st as "ok" | "low" | "out", value: onHand * p.price };
+        const updated = single ? data.updatedAt[`${scope}:${p.id}`] : undefined;
+        return { p, onHand, storesOut, status: st as "ok" | "low" | "out", value: onHand * p.price, updated };
       }),
     [data.inventory, scope],
   );
 
-  // Every store × product slot at or below its reorder level, worst first.
-  const alerts = useMemo(() => {
-    const out: { storeId: string; p: Product; q: number }[] = [];
-    for (const s of stores) for (const p of PRODUCTS) {
-      const q = qty(s.id, p.id);
-      if (q <= p.reorderLevel) out.push({ storeId: s.id, p, q });
-    }
-    return out.sort((a, b) => a.q / a.p.reorderLevel - b.q / b.p.reorderLevel);
-  }, [data.inventory, scope]);
+  const suggestions = useMemo(() => restockSuggestions(data, storeIds), [data, scope]);
+  const days = useMemo(() => salesByDay(data, storeIds), [data.movements, scope]);
+  const top = useMemo(() => topProducts(data, storeIds, Date.now(), 5), [data, scope]);
 
   const kpi = useMemo(() => {
     let units = 0, value = 0, ok = 0, low = 0, out = 0;
@@ -105,31 +169,14 @@ export function Retailer() {
     return { units, value, ok, low, out };
   }, [data.inventory, scope]);
 
-  const pendingPickups = data.orders.filter((o) => storeIds.has(o.storeId) && (o.status === "Reserved" || o.status === "Ready"));
+  const pending = data.orders.filter((o) => idSet.has(o.storeId) && (o.status === "Reserved" || o.status === "Ready"));
+  const weekRevenue = days.reduce((n, d) => n + d.revenue, 0);
+  const weekUnits = days.reduce((n, d) => n + d.sold, 0);
 
   const byCategory = useMemo(
     () => CATEGORIES.map((c) => ({ label: c.name, value: rows.filter((r) => r.p.category === c.id).reduce((n, r) => n + r.value, 0) })).sort((a, b) => b.value - a.value),
     [rows],
   );
-
-  const days = useMemo(() => {
-    const out: { label: string; sold: number; restocked: number }[] = [];
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-    for (let d = 6; d >= 0; d--) {
-      const start = today.getTime() - d * 86_400_000;
-      const end = start + 86_400_000;
-      let sold = 0, restocked = 0;
-      for (const m of data.movements) {
-        const t = Date.parse(m.at);
-        if (t < start || t >= end || !storeIds.has(m.storeId)) continue;
-        if (m.type === "sale" || m.type === "reservation") sold += -m.delta;
-        if (m.type === "restock") restocked += m.delta;
-      }
-      out.push({ label: d === 0 ? "Today" : new Date(start).toLocaleDateString("en-IN", { weekday: "short" }), sold, restocked });
-    }
-    return out;
-  }, [data.movements, scope]);
 
   const q = query.trim().toLowerCase();
   const filtered = rows.filter(
@@ -138,88 +185,87 @@ export function Retailer() {
   const lowCount = rows.filter((r) => r.status === "low").length;
   const outCount = rows.filter((r) => r.status === "out").length;
 
-  const restockOne = (storeId: string, p: Product, amount = p.reorderLevel * 3) => {
+  const restockOne = (storeId: string, p: Product, amount: number) => {
     restock(storeId, p.id, amount);
-    toast({ tone: "success", title: `Restocked ${p.name}`, body: `+${amount} units at ${storeById(storeId).name}` });
+    toast({ tone: "success", title: `Restocked ${p.name}`, body: `+${amount} units at ${storeById(storeId).name}. Shoppers see it now.` });
   };
 
   const restockAll = () => {
-    for (const a of alerts) restock(a.storeId, a.p.id, a.p.reorderLevel * 3);
-    toast(alerts.length ? { tone: "success", title: `Restocked ${alerts.length} items`, body: "Shoppers now see the new counts." } : { tone: "info", title: "Nothing to restock" });
+    for (const s of suggestions) restock(s.storeId, s.product.id, s.suggested);
+    const units = suggestions.reduce((n, s) => n + s.suggested, 0);
+    toast(suggestions.length ? { tone: "success", title: `Restocked ${suggestions.length} items`, body: `${units} units added. Shoppers see the new counts.` } : { tone: "info", title: "Nothing to restock" });
   };
 
   const orders = data.orders
-    .filter((o) => storeIds.has(o.storeId))
+    .filter((o) => idSet.has(o.storeId))
     .filter((o) => (orderFilter === "all" ? true : orderFilter === "open" ? o.status === "Reserved" || o.status === "Ready" : o.status === orderFilter))
     .slice(0, 8);
-  const movements = data.movements.filter((m) => storeIds.has(m.storeId)).slice(0, 6);
-
-  const orderActions = (o: (typeof orders)[number]) => (
-    <div className="flex justify-end gap-1.5">
-      {o.status === "Reserved" && <Button size="sm" variant="secondary" onClick={() => { setOrderStatus(o.id, "Ready"); toast({ tone: "success", title: `${o.id} ready for pickup` }); }}>Mark ready</Button>}
-      {o.status === "Ready" && <Button size="sm" variant="success" onClick={() => { setOrderStatus(o.id, "Completed"); toast({ tone: "success", title: `${o.id} collected` }); }}>Complete</Button>}
-      {(o.status === "Reserved" || o.status === "Ready") && (
-        <Button size="sm" variant="ghost" onClick={() => { setOrderStatus(o.id, "Cancelled"); toast({ tone: "info", title: `${o.id} cancelled`, body: "Items returned to stock." }); }}>Cancel</Button>
-      )}
-    </div>
-  );
+  const movements = data.movements.filter((m) => idSet.has(m.storeId)).slice(0, 6);
 
   return (
     <div className="mx-auto max-w-7xl space-y-6 px-4 py-8 sm:px-6">
       <PageHeader
         eyebrow="Retailer"
         title="Inventory"
-        sub="Every change here shows up in the shopper app immediately."
+        sub="Stock, pickups and sales for your stores. Every change shows up in the shopper app straight away."
         action={
-          <label className={cx(inputBase, "inline-flex h-10 items-center gap-2")}>
-            <StoreIcon className="size-4 shrink-0 text-brand-600" />
-            <select id="retailer-store" aria-label="Store" className="bg-transparent pr-1 font-medium focus:outline-none" value={scope} onChange={(e) => setScope(e.target.value)}>
-              {STORES.map((s) => <option key={s.id} value={s.id}>{s.name} · {s.area}</option>)}
-              <option value="all">All 5 stores</option>
-            </select>
-          </label>
+          <div className="flex flex-wrap items-center gap-2">
+            <SampleBadge />
+            <label className={cx(inputBase, "inline-flex h-10 items-center gap-2")}>
+              <StoreIcon className="size-4 shrink-0 text-brand-500" />
+              <select id="retailer-store" aria-label="Store" className="bg-transparent pr-1 font-medium focus:outline-none" value={scope} onChange={(e) => setScope(e.target.value)}>
+                {STORES.map((s) => <option key={s.id} value={s.id}>{s.name} · {s.area}</option>)}
+                <option value="all">All 5 stores</option>
+              </select>
+            </label>
+          </div>
         }
       />
 
       <Card className="grid grid-cols-2 gap-px overflow-hidden bg-slate-100 lg:grid-cols-4 [&>*]:bg-white">
-        <Stat icon={Boxes} label="Total products" value={PRODUCTS.length} hint={`${num(kpi.units)} units on hand`} />
-        <Stat icon={IndianRupee} tone="brand" label="Inventory value" value={compactInr(kpi.value)} hint="At selling price" />
-        <Stat icon={TriangleAlert} tone="amber" label="Low-stock products" value={lowCount + outCount} hint={`${outCount} out of stock`} />
-        <Stat icon={PackageCheck} tone="teal" label="Pending pickups" value={pendingPickups.length} hint={pendingPickups.filter((o) => o.status === "Ready").length + " ready to collect"} />
+        <Stat icon={Boxes} label="Total products" value={PRODUCTS.length} hint={`${CATEGORIES.length} categories`} />
+        <Stat icon={Layers} tone="brand" label="Total inventory" value={`${num(kpi.units)} units`} hint={`${compactInr(kpi.value)} at selling price`} />
+        <Stat icon={TriangleAlert} tone="amber" label="Low-stock items" value={lowCount + outCount} hint={`${outCount} out of stock`} />
+        <Stat icon={PackageCheck} tone="teal" label="Pending reservations" value={pending.length} hint={`${pending.filter((o) => o.status === "Ready").length} ready to collect`} />
       </Card>
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1.65fr)_minmax(0,1fr)]">
         <Card className="p-5">
-          <SectionTitle title="Stock movement" sub="Units sold and restocked, last 7 days" />
+          <SectionTitle title="Sales and stock" sub="Units sold (including pickups) and restocked per day" action={
+            <div className="text-right">
+              <p className="text-lg font-semibold tabular-nums">{inr(weekRevenue)}</p>
+              <p className="text-xs text-slate-500">{num(weekUnits)} units in 7 days</p>
+            </div>
+          } />
           <div className="mt-4"><MovementChart days={days} /></div>
         </Card>
 
         <Card className="flex flex-col">
           <div className="flex items-center justify-between gap-3 border-b border-slate-100 px-5 py-4">
             <div>
-              <h2 className="text-base font-bold">Restock alerts</h2>
-              <p className="text-sm text-slate-500">{alerts.length ? `${alerts.length} at or below reorder level` : "Everything is above reorder level"}</p>
+              <h2 className="text-base font-semibold">Restock recommendations</h2>
+              <p className="text-sm text-slate-500">{suggestions.length ? "Based on the last 7 days of sales" : "Every item has enough cover"}</p>
             </div>
-            {alerts.length > 0 && <Button size="sm" variant="secondary" onClick={restockAll}><RefreshCw className="size-3.5" /> Restock all</Button>}
+            {suggestions.length > 0 && <Button size="sm" variant="secondary" onClick={restockAll}><RefreshCw className="size-3.5" /> Apply all</Button>}
           </div>
-          {alerts.length === 0 ? (
+          {suggestions.length === 0 ? (
             <div className="flex flex-1 flex-col items-center justify-center gap-2 p-8 text-center text-sm text-slate-500">
-              <CircleCheck className="size-6 text-teal-600" /> No items need restocking.
+              <CircleCheck className="size-6 text-teal-600" /> Nothing needs restocking.
             </div>
           ) : (
-            <ul className="max-h-[19rem] flex-1 divide-y divide-slate-100 overflow-y-auto">
-              {alerts.map((a) => (
-                <li key={`${a.storeId}-${a.p.id}`} className="flex items-center gap-3 px-5 py-2.5">
-                  <ProductImage product={a.p} size="sm" className="size-9" />
+            <ul className="max-h-[20rem] flex-1 divide-y divide-slate-100 overflow-y-auto">
+              {suggestions.map((s) => (
+                <li key={`${s.storeId}-${s.product.id}`} className="flex items-center gap-3 px-5 py-2.5">
+                  <ProductImage product={s.product} size="sm" className="size-9" />
                   <div className="min-w-0 flex-1">
-                    <p className="truncate text-sm font-medium text-slate-900">{a.p.name}</p>
+                    <p className="truncate text-sm font-medium text-slate-900">{s.product.name}</p>
                     <p className="truncate text-xs text-slate-500">
-                      {a.q === 0 ? <span className="font-medium text-rose-600">Out of stock</span> : <span className="font-medium text-amber-700">{a.q} left</span>}
-                      {" "}· reorder at {a.p.reorderLevel}{!single && ` · ${storeById(a.storeId).area}`}
+                      <span className={s.qty === 0 ? "font-medium text-rose-600" : "font-medium text-amber-700"}>{s.reason}</span>
+                      {" "}· {s.qty} left · sells {s.perDay.toFixed(1)}/day{!single && ` · ${storeById(s.storeId).area}`}
                     </p>
                   </div>
-                  <Button size="sm" variant="secondary" onClick={() => restockOne(a.storeId, a.p)} aria-label={`Restock ${a.p.name}`}>
-                    <Plus className="size-3.5" />{a.p.reorderLevel * 3}
+                  <Button size="sm" variant="secondary" onClick={() => restockOne(s.storeId, s.product, s.suggested)} aria-label={`Restock ${s.product.name} by ${s.suggested}`} title="Covers about 7 days of sales">
+                    <Plus className="size-3.5" />{s.suggested}
                   </Button>
                 </li>
               ))}
@@ -230,7 +276,7 @@ export function Retailer() {
 
       <Card>
         <div className="flex flex-col gap-3 border-b border-slate-100 p-4 sm:px-5 lg:flex-row lg:items-center">
-          <h2 className="text-base font-bold lg:mr-2">Inventory</h2>
+          <h2 className="text-base font-semibold lg:mr-2">Inventory</h2>
           <div className="relative flex-1">
             <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-slate-400" />
             <input id="inv-search" type="search" aria-label="Search inventory" className={cx(inputClass, "pl-9")} placeholder="Search name, SKU or brand" value={query} onChange={(e) => setQuery(e.target.value)} />
@@ -240,16 +286,7 @@ export function Retailer() {
               <option value="all">All categories</option>
               {CATEGORIES.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
             </select>
-            <Segmented
-              label="Stock status"
-              value={status}
-              onChange={setStatus}
-              options={[
-                { value: "all", label: `All ${rows.length}` },
-                { value: "low", label: `Low ${lowCount}` },
-                { value: "out", label: `Out ${outCount}` },
-              ]}
-            />
+            <Segmented label="Stock status" value={status} onChange={setStatus} options={[{ value: "all", label: `All ${rows.length}` }, { value: "low", label: `Low ${lowCount}` }, { value: "out", label: `Out ${outCount}` }]} />
           </div>
         </div>
         {!single && <p className="border-b border-slate-100 bg-slate-50 px-5 py-2 text-xs text-slate-500">Showing totals across all stores. Pick one store above to edit counts.</p>}
@@ -260,9 +297,8 @@ export function Retailer() {
           </div>
         ) : (
           <>
-            {/* Desktop and tablet: table */}
             <div className="relative hidden overflow-x-auto lg:block">
-              <table className="w-full min-w-[760px] text-sm">
+              <table className="w-full min-w-[820px] text-sm">
                 <thead className="bg-slate-50 text-left text-xs font-medium uppercase tracking-wide text-slate-500">
                   <tr>
                     <th className="px-5 py-2.5 font-medium">Product</th>
@@ -271,42 +307,35 @@ export function Retailer() {
                     <th className="px-3 py-2.5 font-medium">On hand</th>
                     <th className="px-3 py-2.5 font-medium">Status</th>
                     <th className="px-3 py-2.5 text-right font-medium">Value</th>
-                    <th className="px-5 py-2.5 text-right font-medium"><span className="sr-only">Action</span></th>
+                    <th className="px-5 py-2.5 text-right font-medium"><span className="sr-only">Actions</span></th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {filtered.map(({ p, onHand, storesOut, value }) => (
+                  {filtered.map(({ p, onHand, storesOut, value, updated }) => (
                     <tr key={p.id} className="hover:bg-slate-50/60">
                       <td className="px-5 py-2.5">
-                        <div className="flex items-center gap-3">
+                        <button className="flex items-center gap-3 text-left" onClick={() => setHistoryFor(p)}>
                           <ProductImage product={p} size="sm" className="size-9" />
-                          <div className="min-w-0">
-                            <p className="font-medium text-slate-900">{p.name}</p>
-                            <p className="text-xs text-slate-500">{p.sku} · {p.unit}</p>
-                          </div>
-                        </div>
+                          <span className="min-w-0">
+                            <span className="block font-medium text-slate-900 hover:text-brand-600">{p.name}</span>
+                            {updated ? <FreshnessTag updatedAt={updated} /> : <span className="text-xs text-slate-500">{p.sku}</span>}
+                          </span>
+                        </button>
                       </td>
                       <td className="px-3 py-2.5 text-slate-600">{categoryById(p.category).name}</td>
                       <td className="px-3 py-2.5 text-right tabular-nums">{inr(p.price)}</td>
+                      <td className="px-3 py-2.5">{single ? <QtyEditor storeId={scope} product={p} /> : <span className="font-semibold tabular-nums">{onHand}</span>}</td>
                       <td className="px-3 py-2.5">
-                        {single ? <QtyEditor storeId={scope} product={p} /> : <span className="font-semibold tabular-nums">{onHand}</span>}
-                      </td>
-                      <td className="px-3 py-2.5">
-                        {single ? (
-                          <StockBadge qty={onHand} reorderLevel={p.reorderLevel} compact />
-                        ) : storesOut > 0 ? (
-                          <Pill tone={storesOut === STORES.length ? "rose" : "amber"}>Out at {storesOut} {storesOut === 1 ? "store" : "stores"}</Pill>
-                        ) : (
-                          <StockBadge qty={onHand} reorderLevel={p.reorderLevel * STORES.length} compact />
-                        )}
+                        {single ? <StockBadge qty={onHand} reorderLevel={p.reorderLevel} compact />
+                          : storesOut > 0 ? <Pill tone={storesOut === STORES.length ? "rose" : "amber"}>Out at {storesOut} {storesOut === 1 ? "store" : "stores"}</Pill>
+                          : <StockBadge qty={onHand} reorderLevel={p.reorderLevel * STORES.length} compact />}
                       </td>
                       <td className="px-3 py-2.5 text-right tabular-nums text-slate-700">{inr(value)}</td>
-                      <td className="px-5 py-2.5 text-right">
-                        {single ? (
-                          <Button variant="ghost" size="sm" onClick={() => restockOne(scope, p, 20)}><Plus className="size-3.5" />20</Button>
-                        ) : (
-                          <Button variant="ghost" size="sm" onClick={() => { setScope(STORES.find((s) => qty(s.id, p.id) === 0)?.id ?? "s1"); setQuery(p.name); }}>Manage</Button>
-                        )}
+                      <td className="px-5 py-2.5">
+                        <div className="flex justify-end gap-1">
+                          {single && <Button variant="ghost" size="sm" onClick={() => restockOne(scope, p, 20)}><Plus className="size-3.5" />20</Button>}
+                          <Button variant="ghost" size="sm" onClick={() => setHistoryFor(p)} aria-label={`History for ${p.name}`}><History className="size-4" /></Button>
+                        </div>
                       </td>
                     </tr>
                   ))}
@@ -314,18 +343,18 @@ export function Retailer() {
               </table>
             </div>
 
-            {/* Phone: one row per product, controls stay full size */}
-            <ul className="divide-y divide-slate-100 sm:grid sm:grid-cols-2 sm:divide-y-0 sm:gap-px sm:bg-slate-100 lg:hidden [&>li]:bg-white">
+            <ul className="divide-y divide-slate-100 sm:grid sm:grid-cols-2 sm:gap-px sm:divide-y-0 sm:bg-slate-100 lg:hidden [&>li]:bg-white">
               {filtered.map(({ p, onHand, value }) => (
                 <li key={p.id} className="p-4">
-                  <div className="flex items-start gap-3">
+                  <button className="flex w-full items-start gap-3 text-left" onClick={() => setHistoryFor(p)}>
                     <ProductImage product={p} size="sm" />
-                    <div className="min-w-0 flex-1">
-                      <p className="font-medium text-slate-900">{p.name}</p>
-                      <p className="text-xs text-slate-500">{p.sku} · {inr(p.price)} · value {inr(value)}</p>
-                      <div className="mt-1.5"><StockBadge qty={onHand} reorderLevel={single ? p.reorderLevel : p.reorderLevel * STORES.length} compact /></div>
-                    </div>
-                  </div>
+                    <span className="min-w-0 flex-1">
+                      <span className="block font-medium text-slate-900">{p.name}</span>
+                      <span className="block text-xs text-slate-500">{inr(p.price)} · value {inr(value)}</span>
+                      <span className="mt-1.5 block"><StockBadge qty={onHand} reorderLevel={single ? p.reorderLevel : p.reorderLevel * STORES.length} compact /></span>
+                    </span>
+                    <ChevronRight className="size-4 text-slate-400" />
+                  </button>
                   {single && (
                     <div className="mt-3 flex items-center justify-between gap-3">
                       <QtyEditor storeId={scope} product={p} />
@@ -343,7 +372,7 @@ export function Retailer() {
         <Card>
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 px-5 py-4">
             <div>
-              <h2 className="text-base font-bold">Recent orders</h2>
+              <h2 className="text-base font-semibold">Recent orders</h2>
               <p className="text-sm text-slate-500">Pickup reservations and in-store orders</p>
             </div>
             <select id="order-filter" aria-label="Filter orders" className={cx(inputBase, "h-9")} value={orderFilter} onChange={(e) => setOrderFilter(e.target.value as OrderFilter)}>
@@ -351,6 +380,7 @@ export function Retailer() {
               <option value="all">All orders</option>
               <option value="Completed">Completed</option>
               <option value="Cancelled">Cancelled</option>
+              <option value="Expired">Expired</option>
             </select>
           </div>
           {orders.length === 0 ? (
@@ -359,6 +389,7 @@ export function Retailer() {
             <ul className="divide-y divide-slate-100">
               {orders.map((o) => {
                 const total = o.items.reduce((n, l) => n + l.qty * l.price, 0);
+                const open = o.status === "Reserved" || o.status === "Ready";
                 return (
                   <li key={o.id} className={cx("flex flex-col gap-3 px-5 py-3 sm:flex-row sm:items-center", o.mine && "bg-teal-50/40")}>
                     <div className="min-w-0 flex-1">
@@ -369,10 +400,17 @@ export function Retailer() {
                       </div>
                       <p className="mt-0.5 truncate text-sm text-slate-600">{o.items.map((l) => `${l.qty}× ${productById(l.productId)?.name}`).join(", ")}</p>
                       <p className="text-xs text-slate-400">
-                        {o.id} · {o.channel}{o.pickupSlot ? ` · ${o.pickupSlot}` : ""} · {timeAgo(o.createdAt)}{!single && ` · ${storeById(o.storeId).area}`} · <span className="tabular-nums">{inr(total)}</span>
+                        {o.id} · {o.channel} · {timeAgo(o.createdAt)}{!single && ` · ${storeById(o.storeId).area}`} · <span className="tabular-nums">{inr(total)}</span>
+                        {open && o.expiresAt && ` · hold ends ${clockTime(o.expiresAt)}`}
                       </p>
                     </div>
-                    {orderActions(o)}
+                    {open && (
+                      <div className="flex justify-end gap-1.5">
+                        {o.status === "Reserved" && <Button size="sm" variant="secondary" onClick={() => { setOrderStatus(o.id, "Ready"); toast({ tone: "success", title: `${o.id} ready for pickup` }); }}>Mark ready</Button>}
+                        {o.status === "Ready" && <Button size="sm" variant="success" onClick={() => { setOrderStatus(o.id, "Completed"); toast({ tone: "success", title: `${o.id} collected` }); }}>Complete</Button>}
+                        <Button size="sm" variant="ghost" onClick={() => { setOrderStatus(o.id, "Cancelled"); toast({ tone: "info", title: `${o.id} cancelled`, body: "Items returned to stock." }); }}>Cancel</Button>
+                      </div>
+                    )}
                   </li>
                 );
               })}
@@ -382,15 +420,30 @@ export function Retailer() {
 
         <div className="space-y-6">
           <Card className="p-5">
+            <SectionTitle title="Top sellers" sub="Units sold this week" />
+            <ol className="mt-3 space-y-2.5">
+              {top.map((t, i) => (
+                <li key={t.product.id}>
+                  <button className="flex w-full items-center gap-3 text-left" onClick={() => setHistoryFor(t.product)}>
+                    <span className="w-4 text-xs font-medium tabular-nums text-slate-400">{i + 1}</span>
+                    <ProductImage product={t.product} size="sm" className="size-8" />
+                    <span className="min-w-0 flex-1 truncate text-sm text-slate-800">{t.product.name}</span>
+                    <span className="text-sm font-semibold tabular-nums">{t.units}</span>
+                  </button>
+                </li>
+              ))}
+            </ol>
+          </Card>
+          <Card className="p-5">
             <SectionTitle title="Shelf health" sub={`${kpi.ok + kpi.low + kpi.out} store × product slots`} />
             <div className="mt-4"><HealthDonut ok={kpi.ok} low={kpi.low} out={kpi.out} /></div>
           </Card>
           <Card className="p-5">
-            <SectionTitle title="Value by category" />
+            <SectionTitle title="Inventory value by category" />
             <div className="mt-4"><HBars rows={byCategory.slice(0, 5)} format={compactInr} /></div>
           </Card>
           <Card>
-            <div className="border-b border-slate-100 px-5 py-4"><h2 className="text-base font-bold">Latest stock changes</h2></div>
+            <div className="border-b border-slate-100 px-5 py-4"><h2 className="text-base font-semibold">Latest stock changes</h2></div>
             <ul className="divide-y divide-slate-100">
               {movements.map((m) => {
                 const p = productById(m.productId);
@@ -412,6 +465,8 @@ export function Retailer() {
           </Card>
         </div>
       </div>
+
+      {historyFor && <ProductHistory product={historyFor} storeIds={storeIds} onClose={() => setHistoryFor(null)} />}
     </div>
   );
 }

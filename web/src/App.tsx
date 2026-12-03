@@ -8,6 +8,7 @@ import { ProductDetail } from "./pages/ProductDetail.tsx";
 import { Pickups } from "./pages/Pickups.tsx";
 import { Retailer } from "./pages/Retailer.tsx";
 import { Simulator } from "./pages/Simulator.tsx";
+import { Stores } from "./pages/Stores.tsx";
 
 export function App() {
   const [page = "", id] = useRoute();
@@ -23,6 +24,9 @@ export function App() {
       break;
     case "about":
       content = <Home />;
+      break;
+    case "stores":
+      content = <Stores initial={id} />;
       break;
     case "product":
       content = <ProductDetail key={id} id={id ?? ""} />;

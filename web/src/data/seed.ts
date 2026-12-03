@@ -72,7 +72,10 @@ export function seedOrders(now: number): Order[] {
       used.add(p.id);
       return { productId: p.id, qty: 1 + Math.floor(rand() * 3), price: p.price };
     });
-    const minutesAgo = i < 3 ? 12 + i * 25 : 90 + i * 140;
+    const open = status === "Reserved" || status === "Ready";
+    // Open holds are recent so they haven't expired yet; finished orders are spread over the past week.
+    const minutesAgo = open ? 8 + i * 9 : 90 + i * 140;
+    const created = now - minutesAgo * 60_000;
     return {
       id: `ORD-${(24810 - i * 7).toString()}`,
       pickupCode: pickupCode(rand),
@@ -82,10 +85,14 @@ export function seedOrders(now: number): Order[] {
       status,
       channel: i % 3 === 2 ? "In-store" : "Pickup",
       mine: false,
-      createdAt: new Date(now - minutesAgo * 60_000).toISOString(),
+      createdAt: new Date(created).toISOString(),
+      expiresAt: open ? new Date(created + HOLD_MINUTES * 60_000).toISOString() : undefined,
     } satisfies Order;
   });
 }
+
+/** How long a pickup reservation holds stock before it is released. */
+export const HOLD_MINUTES = 120;
 
 /** Seven days of sales and restocks so the movement chart has history from the first load. */
 export function seedMovements(now: number, inv: Inventory): Movement[] {

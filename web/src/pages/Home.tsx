@@ -18,7 +18,7 @@ function LivePreview() {
         <ProductImage product={product} size="sm" />
         <div className="min-w-0">
           <p className="font-semibold text-slate-900">{product.name}</p>
-          <p className="text-sm text-slate-500">Near {locality.name} · live</p>
+          <p className="text-sm text-slate-500">Near {locality.name} · sample data</p>
         </div>
       </div>
       <ul className="divide-y divide-slate-100 px-4">

@@ -1,11 +1,11 @@
 import { useState } from "react";
-import { Bell, BellRing, Clock, MapPin } from "lucide-react";
+import { Bell, BellRing, MapPin } from "lucide-react";
 import type { Product } from "../data/types.ts";
 import { useDemo } from "../state/DemoStore.tsx";
 import { availabilityFor, type StoreAvailability } from "../lib/availability.ts";
-import { cx, inr, km, timeAgo } from "../lib/format.ts";
+import { cx, inr, km } from "../lib/format.ts";
 import { href } from "../lib/router.ts";
-import { Button, ProductImage, StockBadge } from "./ui.tsx";
+import { Button, FreshnessTag, ProductImage, StockBadge } from "./ui.tsx";
 import { ReserveDialog } from "./ReserveDialog.tsx";
 import { useToast } from "./Toast.tsx";
 
@@ -62,9 +62,7 @@ export function ProductCard({ product }: { product: Product }) {
                 <span className="truncate">{nearest.store.name}</span>
                 <span className="shrink-0 text-slate-400">· {km(nearest.distance)}</span>
               </p>
-              <p className="flex items-center gap-1 text-xs text-slate-400">
-                <Clock className="size-3.5 shrink-0" /> Updated {timeAgo(nearest.updatedAt)}
-              </p>
+              <FreshnessTag updatedAt={nearest.updatedAt} />
               <div className="mt-auto pt-1">
                 <StoreBars avail={avail} reorderLevel={product.reorderLevel} />
                 <p className="mt-1 text-[11px] text-slate-500">In stock at {inStock.length} of {avail.length} nearby stores</p>
@@ -97,8 +95,8 @@ export function ProductCard({ product }: { product: Product }) {
         </div>
       </div>
 
-      {reserving && nearest && (
-        <ReserveDialog product={product} store={nearest.store} distance={nearest.distance} onClose={() => setReserving(false)} />
+      {reserving && (
+        <ReserveDialog product={product} storeId={nearest?.store.id} onClose={() => setReserving(false)} />
       )}
     </article>
   );
