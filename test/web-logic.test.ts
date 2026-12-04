@@ -1,8 +1,9 @@
 // Business-logic tests for the frontend demo (web/src/state/logic.ts). Pure functions, no browser.
-import { test } from "node:test";
+import { test, describe } from "node:test";
 import assert from "node:assert/strict";
 import { freshData, parseSaved, reducer, reserve, restockSuggestions, freshness, msLeft, stockHistory, topProducts, type DemoData } from "../web/src/state/logic.ts";
 import { invKey, HOLD_MINUTES } from "../web/src/data/seed.ts";
+import { manageableStores, parseSession } from "../web/src/lib/session.ts";
 
 const NOW = Date.parse("2026-12-03T12:00:00Z");
 const at = (ms = NOW) => new Date(ms).toISOString();
@@ -217,4 +218,24 @@ test("snapshot: an empty server snapshot gives empty data, not stale leftovers",
   assert.deepEqual(data.inventory, {});
   assert.equal(inventoryIds.size, 0);
   assert.equal(data.orders.length, 0);
+});
+
+describe("retailer session", () => {
+  const user = { id: 2, email: "retailer.s1@stockpulse.demo", role: "retailer" as const, storeId: "s1" };
+  const now = Date.parse("2026-12-04T10:00:00Z");
+
+  test("a stored session is used only while it is valid and unexpired", () => {
+    const good = JSON.stringify({ token: "t.s", expiresAt: "2026-12-04T11:00:00Z", user });
+    assert.equal(parseSession(good, now)?.user.storeId, "s1");
+    assert.equal(parseSession(JSON.stringify({ token: "t.s", expiresAt: "2026-12-04T09:59:00Z", user }), now), null, "expired");
+    assert.equal(parseSession(JSON.stringify({ token: "t.s", expiresAt: "2026-12-04T11:00:00Z", user: { ...user, role: "owner" } }), now), null);
+    assert.equal(parseSession("{not json", now), null);
+    assert.equal(parseSession(null, now), null);
+  });
+
+  test("retailers manage their own store; admins manage every store", () => {
+    const ids = ["s1", "s2", "s3"];
+    assert.deepEqual(manageableStores(user, ids), ["s1"]);
+    assert.deepEqual(manageableStores({ ...user, role: "admin", storeId: null }, ids), ids);
+  });
 });

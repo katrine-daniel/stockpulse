@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { openDb, type DB } from "../src/db.ts";
 import { seed, seedIfEmpty } from "../src/seed.ts";
 import { buildApp } from "../src/app.ts";
+import { DEMO_ADMIN_EMAIL, seedDemoUsers } from "../src/auth.ts";
 
 const START = Date.parse("2026-12-03T10:00:00Z");
 let clock = START;
@@ -17,6 +18,7 @@ function fresh() {
   clock = START;
   db = openDb(":memory:");
   seed(db, START);
+  seedDemoUsers(db, "test-demo-password", START);
   app = buildApp(db, { now: () => clock, sweepMs: 0, holdMinutes: 120, corsOrigins: ["https://katrine-daniel.github.io"] });
 }
 
@@ -26,6 +28,12 @@ const invId = (store: string, product: string) =>
   (db.prepare("SELECT id FROM inventory WHERE store_id = ? AND product_id = ?").get(store, product) as { id: number }).id;
 const setQty = (store: string, product: string, qty: number) =>
   db.prepare("UPDATE inventory SET qty = ? WHERE store_id = ? AND product_id = ?").run(qty, store, product);
+
+/** Authorization header for the demo admin (all stores). */
+const admin = () => {
+  const u = db.prepare("SELECT id, email, role, store_id FROM users WHERE email = ?").get(DEMO_ADMIN_EMAIL) as { id: number; email: string; role: "admin"; store_id: null };
+  return { authorization: `Bearer ${app.auth.issue({ id: u.id, email: u.email, role: u.role, storeId: u.store_id }).token}` };
+};
 
 const reserve = (key: string, body: object, headers: Record<string, string> = {}) =>
   app.inject({ method: "POST", url: "/api/reservations", headers: { "idempotency-key": key, ...headers }, payload: body });
@@ -103,11 +111,11 @@ describe("products and stores", () => {
 describe("inventory", () => {
   test("setting a count and restocking update the row and record a movement", async () => {
     const id = invId("s2", "p01");
-    let res = await app.inject({ method: "PATCH", url: `/api/inventory/${id}`, payload: { qty: 7 } });
+    let res = await app.inject({ method: "PATCH", url: `/api/inventory/${id}`, headers: admin(), payload: { qty: 7 } });
     assert.equal(res.statusCode, 200);
     assert.equal(res.json().data.inventory.qty, 7);
     assert.equal(res.json().data.movement.type, "adjustment");
-    res = await app.inject({ method: "PATCH", url: `/api/inventory/${id}`, payload: { delta: 20, reason: "restock" } });
+    res = await app.inject({ method: "PATCH", url: `/api/inventory/${id}`, headers: admin(), payload: { delta: 20, reason: "restock" } });
     assert.equal(res.json().data.inventory.qty, 27);
     assert.equal(qtyOf("s2", "p01"), 27);
     const moves = (await app.inject("/api/movements?productId=p01&storeId=s2")).json().data;
@@ -116,21 +124,21 @@ describe("inventory", () => {
 
   test("stock can never go negative", async () => {
     setQty("s1", "p02", 3);
-    const res = await app.inject({ method: "PATCH", url: `/api/inventory/${invId("s1", "p02")}`, payload: { delta: -5 } });
+    const res = await app.inject({ method: "PATCH", url: `/api/inventory/${invId("s1", "p02")}`, headers: admin(), payload: { delta: -5 } });
     assert.equal(res.statusCode, 409);
     assert.equal(res.json().error.code, "insufficient_stock");
     assert.equal(qtyOf("s1", "p02"), 3);
-    const neg = await app.inject({ method: "PATCH", url: `/api/inventory/${invId("s1", "p02")}`, payload: { qty: -1 } });
+    const neg = await app.inject({ method: "PATCH", url: `/api/inventory/${invId("s1", "p02")}`, headers: admin(), payload: { qty: -1 } });
     assert.equal(neg.statusCode, 400);
     assert.equal(neg.json().error.code, "validation_error");
   });
 
   test("invalid bodies, unknown rows and stale versions are rejected", async () => {
     const id = invId("s1", "p03");
-    assert.equal((await app.inject({ method: "PATCH", url: `/api/inventory/${id}`, payload: { qty: 1, delta: 1 } })).statusCode, 400);
-    assert.equal((await app.inject({ method: "PATCH", url: `/api/inventory/${id}`, payload: {} })).statusCode, 400);
-    assert.equal((await app.inject({ method: "PATCH", url: "/api/inventory/99999", payload: { qty: 1 } })).statusCode, 404);
-    const stale = await app.inject({ method: "PATCH", url: `/api/inventory/${id}`, payload: { qty: 5, expectedVersion: 42 } });
+    assert.equal((await app.inject({ method: "PATCH", url: `/api/inventory/${id}`, headers: admin(), payload: { qty: 1, delta: 1 } })).statusCode, 400);
+    assert.equal((await app.inject({ method: "PATCH", url: `/api/inventory/${id}`, headers: admin(), payload: {} })).statusCode, 400);
+    assert.equal((await app.inject({ method: "PATCH", url: "/api/inventory/99999", headers: admin(), payload: { qty: 1 } })).statusCode, 404);
+    const stale = await app.inject({ method: "PATCH", url: `/api/inventory/${id}`, headers: admin(), payload: { qty: 5, expectedVersion: 42 } });
     assert.equal(stale.statusCode, 409);
     assert.equal(stale.json().error.code, "version_conflict");
   });
@@ -213,13 +221,14 @@ describe("reservations", () => {
 
   test("cancelling restores stock exactly once", async () => {
     setQty("s4", "p12", 5);
-    const id = (await reserve("cancel-me-1", { storeId: "s4", productId: "p12", qty: 4 })).json().data.id;
+    const shopper = { "x-client-id": "browser-cancel-1" };
+    const id = (await reserve("cancel-me-1", { storeId: "s4", productId: "p12", qty: 4 }, shopper)).json().data.id;
     assert.equal(qtyOf("s4", "p12"), 1);
-    const del = await app.inject({ method: "DELETE", url: `/api/reservations/${id}` });
+    const del = await app.inject({ method: "DELETE", url: `/api/reservations/${id}`, headers: shopper });
     assert.equal(del.statusCode, 200);
     assert.equal(del.json().data.status, "Cancelled");
     assert.equal(qtyOf("s4", "p12"), 5);
-    const again = await app.inject({ method: "DELETE", url: `/api/reservations/${id}` });
+    const again = await app.inject({ method: "DELETE", url: `/api/reservations/${id}`, headers: shopper });
     assert.equal(again.statusCode, 409);
     assert.equal(qtyOf("s4", "p12"), 5);
     assert.equal((await app.inject({ method: "DELETE", url: "/api/reservations/ORD-NOPE" })).statusCode, 404);
@@ -233,15 +242,15 @@ describe("reservations", () => {
     clock = START + 121 * 60_000;
     assert.equal((await app.inject(`/api/reservations/${id}`)).json().data.status, "Expired");
     assert.equal(qtyOf("s5", "p14"), 3);
-    assert.equal((await app.inject({ method: "DELETE", url: `/api/reservations/${id}` })).statusCode, 409);
+    assert.equal((await app.inject({ method: "DELETE", url: `/api/reservations/${id}`, headers: admin() })).statusCode, 409);
   });
 
   test("completed pickups can't be cancelled back onto the shelf", async () => {
     setQty("s1", "p15", 4);
     const id = (await reserve("complete-1x", { storeId: "s1", productId: "p15", qty: 1 })).json().data.id;
-    assert.equal((await app.inject({ method: "PATCH", url: `/api/reservations/${id}`, payload: { status: "Ready" } })).json().data.status, "Ready");
-    assert.equal((await app.inject({ method: "PATCH", url: `/api/reservations/${id}`, payload: { status: "Completed" } })).json().data.status, "Completed");
-    assert.equal((await app.inject({ method: "DELETE", url: `/api/reservations/${id}` })).statusCode, 409);
+    assert.equal((await app.inject({ method: "PATCH", url: `/api/reservations/${id}`, headers: admin(), payload: { status: "Ready" } })).json().data.status, "Ready");
+    assert.equal((await app.inject({ method: "PATCH", url: `/api/reservations/${id}`, headers: admin(), payload: { status: "Completed" } })).json().data.status, "Completed");
+    assert.equal((await app.inject({ method: "DELETE", url: `/api/reservations/${id}`, headers: admin() })).statusCode, 409);
     assert.equal(qtyOf("s1", "p15"), 3);
   });
 });
@@ -252,7 +261,7 @@ describe("notifications and analytics", () => {
     const sub = await app.inject({ method: "POST", url: "/api/notifications", headers: h, payload: { productId: "p08" } });
     assert.equal(sub.statusCode, 201);
     assert.equal(sub.json().data.notifiedAt, undefined);
-    await app.inject({ method: "PATCH", url: `/api/inventory/${invId("s2", "p08")}`, payload: { delta: 12, reason: "restock" } });
+    await app.inject({ method: "PATCH", url: `/api/inventory/${invId("s2", "p08")}`, headers: admin(), payload: { delta: 12, reason: "restock" } });
     const list = (await app.inject({ url: "/api/notifications", headers: h })).json().data;
     assert.equal(list[0].notifiedStoreId, "s2");
     assert.equal((await app.inject("/api/notifications")).statusCode, 400, "client id required");

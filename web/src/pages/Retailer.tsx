@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import {
-  ArrowDownRight, ArrowUpRight, Boxes, ChevronRight, CircleCheck, History, Layers, Minus, PackageCheck, Plus, RefreshCw, Search, Store as StoreIcon, TriangleAlert, X,
+  ArrowDownRight, ArrowUpRight, Boxes, ChevronRight, CircleCheck, History, KeyRound, Layers, LogOut, Minus, PackageCheck, Plus, RefreshCw, Search, Store as StoreIcon, TriangleAlert, UserRound, X,
 } from "lucide-react";
 import { CATEGORIES, PRODUCTS, categoryById, productById } from "../data/products.ts";
 import { STORES, storeById } from "../data/stores.ts";
@@ -13,6 +13,9 @@ import { PageHeader } from "../components/Layout.tsx";
 import { HBars, HealthDonut, HistoryChart, MovementChart } from "../components/Charts.tsx";
 import { Button, Card, EmptyState, FreshnessTag, Pill, ProductImage, SampleBadge, Segmented, SectionTitle, Skeleton, Stat, StockBadge, inputBase, inputClass } from "../components/ui.tsx";
 import { useToast } from "../components/Toast.tsx";
+import { ApiError } from "../lib/api.ts";
+import { signIn, signOut, useSession } from "../lib/auth.ts";
+import { DEMO_ACCOUNTS, manageableStores, type SessionUser } from "../lib/session.ts";
 
 type Scope = "all" | string;
 type StatusFilter = "all" | "low" | "out";
@@ -124,10 +127,100 @@ function ProductHistory({ product, storeIds, onClose }: { product: Product; stor
   );
 }
 
+/** Sign-in card for API mode. The demo accounts are shown on purpose: they only exist in the demo database. */
+function SignInCard({ reason }: { reason: string | null }) {
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    setError(null);
+    try {
+      await signIn(email, password);
+    } catch (err) {
+      setError(err instanceof ApiError && err.status === 401 ? "Email or password is incorrect." : err instanceof Error ? err.message : "Couldn't sign in. Please try again.");
+    } finally {
+      setBusy(false);
+    }
+  };
+  const fillDemo = (who: string) => {
+    setEmail(who);
+    setPassword(DEMO_ACCOUNTS.password);
+    setError(null);
+  };
+
+  return (
+    <div className="mx-auto max-w-md px-4 py-12 sm:px-6">
+      <Card className="p-6">
+        <div className="flex items-center gap-3">
+          <span className="grid size-10 place-items-center rounded-lg bg-brand-50 text-brand-700"><KeyRound className="size-5" /></span>
+          <div>
+            <p className="text-xs font-semibold uppercase tracking-wider text-brand-600">Retailer</p>
+            <h1 className="text-xl font-bold">Sign in to manage stock</h1>
+          </div>
+        </div>
+        <p className="mt-3 text-sm text-slate-500">Stock counts and pickup orders can only be changed by the store's retailer or an admin.</p>
+        {reason && <p role="status" className="mt-4 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800">{reason}</p>}
+        <form className="mt-5 space-y-3" onSubmit={submit}>
+          <label className="block text-sm font-medium text-slate-700">
+            Email
+            <input type="email" autoComplete="username" required className={cx(inputClass, "mt-1")} value={email} onChange={(e) => setEmail(e.target.value)} />
+          </label>
+          <label className="block text-sm font-medium text-slate-700">
+            Password
+            <input type="password" autoComplete="current-password" required className={cx(inputClass, "mt-1")} value={password} onChange={(e) => setPassword(e.target.value)} />
+          </label>
+          {error && <p role="alert" className="text-sm text-rose-700">{error}</p>}
+          <Button type="submit" className="w-full" disabled={busy}>{busy ? "Signing in…" : "Sign in"}</Button>
+        </form>
+
+        <div className="mt-6 rounded-lg border border-dashed border-teal-300 bg-teal-50/60 p-4">
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-sm font-semibold text-slate-800">Demo accounts</p>
+            <Pill tone="amber">Demo only</Pill>
+          </div>
+          <p className="mt-1 text-xs text-slate-600">
+            Public sample logins for this portfolio demo, not real accounts. Password for all: <code className="rounded bg-white px-1 font-mono text-slate-800">{DEMO_ACCOUNTS.password}</code>
+          </p>
+          <ul className="mt-3 space-y-1.5 text-sm">
+            <li className="flex items-center justify-between gap-2">
+              <span className="min-w-0 truncate"><span className="font-mono text-[13px]">{DEMO_ACCOUNTS.admin}</span> <span className="text-slate-500">· all stores</span></span>
+              <Button size="sm" variant="ghost" onClick={() => fillDemo(DEMO_ACCOUNTS.admin)}>Use</Button>
+            </li>
+            {STORES.map((st) => (
+              <li key={st.id} className="flex items-center justify-between gap-2">
+                <span className="min-w-0 truncate"><span className="font-mono text-[13px]">{DEMO_ACCOUNTS.retailer(st.id)}</span> <span className="text-slate-500">· {st.name}</span></span>
+                <Button size="sm" variant="ghost" onClick={() => fillDemo(DEMO_ACCOUNTS.retailer(st.id))}>Use</Button>
+              </li>
+            ))}
+          </ul>
+        </div>
+      </Card>
+    </div>
+  );
+}
+
+/** With the API, retailer actions need a sign-in; the offline demo stays open to everyone. */
 export function Retailer() {
+  const { mode } = useDemo();
+  const { user, reason } = useSession();
+  if (mode === "api" && !user) return <SignInCard reason={reason} />;
+  return <Dashboard user={mode === "api" ? user : null} />;
+}
+
+function Dashboard({ user }: { user: SessionUser | null }) {
   const { data, qty, restock, setOrderStatus } = useDemo();
   const toast = useToast();
-  const [scope, setScope] = useState<Scope>("s1");
+  // A store-scoped retailer only sees their own store; admins (and the offline demo) see all.
+  const allowedIds = user ? manageableStores(user, STORES.map((s) => s.id)) : STORES.map((s) => s.id);
+  const canSeeAll = allowedIds.length === STORES.length;
+  const [scope, setScope] = useState<Scope>(allowedIds[0] ?? "s1");
+  useEffect(() => {
+    if (scope === "all" ? !canSeeAll : !allowedIds.includes(scope)) setScope(allowedIds[0] ?? "s1");
+  }, [allowedIds.join(), canSeeAll, scope]);
   const [query, setQuery] = useState("");
   const [category, setCategory] = useState<CategoryId | "all">("all");
   const [status, setStatus] = useState<StatusFilter>("all");
@@ -176,15 +269,16 @@ export function Retailer() {
   const lowCount = rows.filter((r) => r.status === "low").length;
   const outCount = rows.filter((r) => r.status === "out").length;
 
-  const restockOne = (storeId: string, p: Product, amount: number) => {
-    restock(storeId, p.id, amount);
-    toast({ tone: "success", title: `Restocked ${p.name}`, body: `+${amount} units at ${storeById(storeId).name}. Shoppers see it now.` });
+  const restockOne = async (storeId: string, p: Product, amount: number) => {
+    if (await restock(storeId, p.id, amount)) toast({ tone: "success", title: `Restocked ${p.name}`, body: `+${amount} units at ${storeById(storeId).name}. Shoppers see it now.` });
   };
 
-  const restockAll = () => {
-    for (const s of suggestions) restock(s.storeId, s.product.id, s.suggested);
-    const units = suggestions.reduce((n, s) => n + s.suggested, 0);
-    toast(suggestions.length ? { tone: "success", title: `Restocked ${suggestions.length} items`, body: `${units} units added. Shoppers see the new counts.` } : { tone: "info", title: "Nothing to restock" });
+  const restockAll = async () => {
+    if (!suggestions.length) return toast({ tone: "info", title: "Nothing to restock" });
+    const results = await Promise.all(suggestions.map((s) => restock(s.storeId, s.product.id, s.suggested)));
+    const done = suggestions.filter((_, i) => results[i]);
+    const units = done.reduce((n, s) => n + s.suggested, 0);
+    if (done.length) toast({ tone: "success", title: `Restocked ${done.length} items`, body: `${units} units added. Shoppers see the new counts.` });
   };
 
   const orders = data.orders
@@ -201,12 +295,24 @@ export function Retailer() {
         sub="Stock, pickups and sales for your stores. Every change shows up in the shopper app straight away."
         action={
           <div className="flex flex-wrap items-center gap-2">
+            {user && (
+              <div className="inline-flex h-10 items-center gap-2 rounded-lg border border-slate-200 bg-white pl-3 text-sm">
+                <UserRound className="size-4 shrink-0 text-brand-500" />
+                <span className="max-w-[18rem] truncate" title={user.email}>
+                  <span className="font-medium text-slate-900">{user.email}</span>
+                  <span className="text-slate-500"> · {user.role === "admin" ? "Admin, all stores" : "Retailer"}</span>
+                </span>
+                <button className="inline-flex h-full items-center gap-1.5 border-l border-slate-200 px-3 font-medium text-slate-600 hover:text-brand-700" onClick={() => signOut()}>
+                  <LogOut className="size-4" /> Sign out
+                </button>
+              </div>
+            )}
             <SampleBadge />
             <label className={cx(inputBase, "inline-flex h-10 items-center gap-2")}>
               <StoreIcon className="size-4 shrink-0 text-brand-500" />
-              <select id="retailer-store" aria-label="Store" className="bg-transparent pr-1 font-medium focus:outline-none" value={scope} onChange={(e) => setScope(e.target.value)}>
-                {STORES.map((s) => <option key={s.id} value={s.id}>{s.name} · {s.area}</option>)}
-                <option value="all">All 5 stores</option>
+              <select id="retailer-store" aria-label="Store" className="bg-transparent pr-1 font-medium focus:outline-none disabled:opacity-100" value={scope} disabled={allowedIds.length === 1} onChange={(e) => setScope(e.target.value)}>
+                {STORES.filter((s) => allowedIds.includes(s.id)).map((s) => <option key={s.id} value={s.id}>{s.name} · {s.area}</option>)}
+                {canSeeAll && <option value="all">All {STORES.length} stores</option>}
               </select>
             </label>
           </div>

@@ -127,6 +127,23 @@ const MIGRATIONS: { version: number; name: string; sql: string }[] = [
       CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
     `,
   },
+  {
+    version: 2,
+    name: "retailer accounts",
+    sql: `
+      -- Sign-in accounts. Admins manage every store (store_id NULL); a retailer manages one store.
+      -- Passwords are stored only as scrypt hashes with a per-user salt (see src/auth.ts).
+      CREATE TABLE users (
+        id            INTEGER PRIMARY KEY,
+        email         TEXT NOT NULL UNIQUE,
+        password_hash TEXT NOT NULL,
+        role          TEXT NOT NULL CHECK (role IN ('admin', 'retailer')),
+        store_id      TEXT REFERENCES stores (id),
+        created_at    TEXT NOT NULL,
+        CHECK ((role = 'admin' AND store_id IS NULL) OR (role = 'retailer' AND store_id IS NOT NULL))
+      );
+    `,
+  },
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS.at(-1)!.version;

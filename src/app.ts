@@ -1,9 +1,11 @@
 import Fastify, { type FastifyReply, type FastifyRequest } from "fastify";
 import cors from "@fastify/cors";
 import { EventEmitter } from "node:events";
+import { randomBytes } from "node:crypto";
 import type { DB } from "./db.ts";
 import { SCHEMA_VERSION } from "./db.ts";
 import { ApiError, badRequest } from "./errors.ts";
+import { Auth, assertStoreAccess, bearer, unauthorized, type User } from "./auth.ts";
 import { Services, distanceKm, inventory, product, store, type ChangeEvent } from "./services.ts";
 import { computeAnalytics, computeStockouts } from "../web/src/state/logic.ts";
 
@@ -15,6 +17,8 @@ export interface AppOptions {
   now?: () => number;
   /** How often to release expired holds in the background (ms). 0 turns the timer off. */
   sweepMs?: number;
+  /** Sign-in token settings. Without a secret, a random one is used (tokens end at restart). */
+  auth?: { secret?: string; ttlMinutes?: number };
 }
 
 /* ---------- request schemas ---------- */
@@ -54,6 +58,16 @@ const inventoryPatch = {
   },
 } as const;
 
+const loginBody = {
+  type: "object",
+  required: ["email", "password"],
+  additionalProperties: false,
+  properties: {
+    email: { type: "string", minLength: 3, maxLength: 254 },
+    password: { type: "string", minLength: 1, maxLength: 200 },
+  },
+} as const;
+
 const CLIENT_ID = /^[A-Za-z0-9-]{8,64}$/;
 
 function clientIdOf(req: FastifyRequest, required: true): string;
@@ -75,11 +89,15 @@ export function buildApp(db: DB, opts: AppOptions = {}) {
   const now = svc.now;
   const started = Date.now();
   const allowed = new Set(opts.corsOrigins ?? ["http://localhost:5173"]);
+  const auth = new Auth(db, { secret: opts.auth?.secret ?? randomBytes(32).toString("hex"), ttlMinutes: opts.auth?.ttlMinutes ?? 120, now });
+
+  /** The signed-in retailer or admin; 401 without a valid `Authorization: Bearer` token. */
+  const requireUser = (req: FastifyRequest): User => auth.verify(bearer(req.headers.authorization));
 
   app.register(cors, {
     origin: (origin, cb) => cb(null, !origin || allowed.has(origin)),
     methods: ["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
-    allowedHeaders: ["Content-Type", "Idempotency-Key", "X-Client-Id"],
+    allowedHeaders: ["Content-Type", "Idempotency-Key", "X-Client-Id", "Authorization"],
     maxAge: 86_400,
   });
 
@@ -120,6 +138,7 @@ export function buildApp(db: DB, opts: AppOptions = {}) {
       docs: "https://github.com/katrine-daniel/stockpulse/blob/main/docs/API.md",
       endpoints: [
         "GET /health",
+        "POST /api/auth/login", "GET /api/auth/me",
         "GET /api/products", "GET /api/products/search", "GET /api/products/:id",
         "GET /api/stores", "GET /api/stores/:id",
         "GET /api/inventory", "GET /api/inventory/:productId", "PATCH /api/inventory/:id",
@@ -140,6 +159,16 @@ export function buildApp(db: DB, opts: AppOptions = {}) {
       return reply.code(503).send({ error: { code: "database_unavailable", message: "The database is not reachable." } });
     }
   });
+
+  /* ---------- sign-in (retailers and admins) ---------- */
+
+  app.post("/api/auth/login", { schema: { body: loginBody } }, async (req) => {
+    const { email, password } = req.body as { email: string; password: string };
+    const r = auth.login(email, password);
+    return ok({ token: r.token, tokenType: "Bearer", expiresAt: r.expiresAt, user: r.user });
+  });
+
+  app.get("/api/auth/me", async (req) => ok(requireUser(req)));
 
   /* ---------- products ---------- */
 
@@ -224,7 +253,9 @@ export function buildApp(db: DB, opts: AppOptions = {}) {
   });
 
   app.patch("/api/inventory/:id", { schema: { params: { type: "object", properties: { id: { type: "integer", minimum: 1 } } }, body: inventoryPatch } }, async (req) => {
+    const user = requireUser(req);
     const { id } = req.params as { id: number };
+    assertStoreAccess(user, svc.getInventory(id).store_id);
     return ok(svc.updateInventory(id, req.body as Parameters<Services["updateInventory"]>[1]));
   });
 
@@ -276,10 +307,26 @@ export function buildApp(db: DB, opts: AppOptions = {}) {
   app.patch(
     "/api/reservations/:id",
     { schema: { params: { type: "object", properties: { id: ID } }, body: { type: "object", required: ["status"], additionalProperties: false, properties: { status: { type: "string", enum: ["Ready", "Completed"] } } } } },
-    async (req) => ok(svc.setReservationStatus((req.params as { id: string }).id, (req.body as { status: "Ready" | "Completed" }).status, clientIdOf(req))),
+    async (req) => {
+      const user = requireUser(req);
+      const { id } = req.params as { id: string };
+      assertStoreAccess(user, svc.getReservation(id).storeId);
+      return ok(svc.setReservationStatus(id, (req.body as { status: "Ready" | "Completed" }).status, clientIdOf(req)));
+    },
   );
 
-  app.delete("/api/reservations/:id", { schema: { params: { type: "object", properties: { id: ID } } } }, async (req) => ok(svc.releaseReservation((req.params as { id: string }).id, "Cancelled", clientIdOf(req))));
+  // The shopper who made the reservation (same X-Client-Id) can cancel it; so can a retailer or admin for its store.
+  app.delete("/api/reservations/:id", { schema: { params: { type: "object", properties: { id: ID } } } }, async (req) => {
+    const { id } = req.params as { id: string };
+    const clientId = clientIdOf(req);
+    const r = svc.getReservation(id, clientId);
+    if (!r.mine) {
+      const token = bearer(req.headers.authorization);
+      if (!token) throw unauthorized("Only the shopper who made this reservation, or a signed-in retailer for its store, can cancel it.");
+      assertStoreAccess(auth.verify(token), r.storeId);
+    }
+    return ok(svc.releaseReservation(id, "Cancelled", clientId));
+  });
 
   /* ---------- notifications ---------- */
 
@@ -338,5 +385,5 @@ export function buildApp(db: DB, opts: AppOptions = {}) {
     });
   });
 
-  return Object.assign(app, { services: svc });
+  return Object.assign(app, { services: svc, auth });
 }

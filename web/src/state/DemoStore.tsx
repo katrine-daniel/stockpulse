@@ -5,6 +5,7 @@ import { invKey } from "../data/seed.ts";
 import type { Locality, Order, OrderStatus } from "../data/types.ts";
 import { useToast } from "../components/Toast.tsx";
 import { API_URL, ApiError, api, getClientId, newIdempotencyKey } from "../lib/api.ts";
+import "../lib/auth.ts"; // registers the sign-in token for retailer requests
 import { fromApiSnapshot, toAlert, type InventoryDto, type MovementDto, type NotificationDto } from "../lib/snapshot.ts";
 import { freshData, parseSaved, reducer, reserve as reserveLocal, type Action, type DemoData, type ReserveInput, type ReserveResult } from "./logic.ts";
 
@@ -57,7 +58,8 @@ interface DemoApi {
   qty: (storeId: string, productId: string) => number;
   totalQty: (productId: string) => number;
   setStock: (storeId: string, productId: string, qty: number, note?: string) => Promise<void>;
-  restock: (storeId: string, productId: string, amount: number) => Promise<void>;
+  /** Resolves true once saved (false after showing why it failed). */
+  restock: (storeId: string, productId: string, amount: number) => Promise<boolean>;
   reserve: (input: ReserveInput) => Promise<ReserveOutcome>;
   setOrderStatus: (orderId: string, status: OrderStatus) => Promise<boolean>;
   toggleAlert: (productId: string) => Promise<void>;
@@ -238,6 +240,8 @@ export function DemoProvider({ children }: { children: ReactNode }) {
   /* ---------- actions ---------- */
 
   const fail = useCallback((e: unknown, title: string) => {
+    if (e instanceof ApiError && e.status === 401) return toast({ tone: "info", title: "Please sign in again", body: e.message });
+    if (e instanceof ApiError && e.status === 403) return toast({ tone: "info", title: "Not allowed for this account", body: `${e.message} Sign in with an account for this store.` });
     toast({ tone: "info", title, body: e instanceof Error ? e.message : "Please try again." });
   }, [toast]);
 
@@ -251,7 +255,7 @@ export function DemoProvider({ children }: { children: ReactNode }) {
     const patchInventory = async (storeId: string, productId: string, body: object) => {
       const id = invIds.current.get(invKey(storeId, productId));
       if (!id) throw new ApiError(404, "not_found", "That stock record isn't loaded yet.");
-      const r = await api<{ inventory: InventoryDto; movement: MovementDto }>(`/api/inventory/${id}`, { method: "PATCH", body });
+      const r = await api<{ inventory: InventoryDto; movement: MovementDto }>(`/api/inventory/${id}`, { method: "PATCH", body, auth: true });
       applyInventory(r.inventory, r.movement);
     };
 
@@ -272,11 +276,16 @@ export function DemoProvider({ children }: { children: ReactNode }) {
         }
       },
       restock: async (storeId, productId, amount) => {
-        if (!online()) return apply({ type: "set-stock", storeId, productId, kind: "restock", note: "Restock", at: at(), qty: (latest.current.inventory[invKey(storeId, productId)] ?? 0) + amount });
+        if (!online()) {
+          apply({ type: "set-stock", storeId, productId, kind: "restock", note: "Restock", at: at(), qty: (latest.current.inventory[invKey(storeId, productId)] ?? 0) + amount });
+          return true;
+        }
         try {
           await patchInventory(storeId, productId, { delta: amount, reason: "restock" });
+          return true;
         } catch (e) {
           fail(e, "Couldn't restock");
+          return false;
         }
       },
       reserve: async (input) => {
@@ -311,8 +320,8 @@ export function DemoProvider({ children }: { children: ReactNode }) {
         }
         try {
           const order = status === "Cancelled"
-            ? await api<Order>(`/api/reservations/${orderId}`, { method: "DELETE" })
-            : await api<Order>(`/api/reservations/${orderId}`, { method: "PATCH", body: { status } });
+            ? await api<Order>(`/api/reservations/${orderId}`, { method: "DELETE", auth: true })
+            : await api<Order>(`/api/reservations/${orderId}`, { method: "PATCH", body: { status }, auth: true });
           applyOrder(order);
           if (status === "Cancelled") await Promise.all(order.items.map((l) => refreshProduct(l.productId))).catch(() => {});
           return true;

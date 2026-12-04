@@ -31,6 +31,14 @@ services:
         value: info
       - key: SEED_ON_START
         value: "true"
+      # Signs retailer sign-in tokens; Render generates a random value once.
+      - key: AUTH_SECRET
+        generateValue: true
+      - key: TOKEN_TTL_MINUTES
+        value: "120"
+      # Public demo-only password of the sample accounts (shown in the app).
+      - key: DEMO_PASSWORD
+        value: stockpulse-demo
     disk:
       name: stockpulse-data
       mountPath: /var/data

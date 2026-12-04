@@ -2,15 +2,25 @@ import { loadConfig } from "./config.ts";
 import { openDb } from "./db.ts";
 import { seedIfEmpty } from "./seed.ts";
 import { buildApp } from "./app.ts";
+import { seedDemoUsers } from "./auth.ts";
+import { randomBytes } from "node:crypto";
 
 const config = loadConfig();
 const db = openDb(config.dbPath);
 if (config.seedOnStart) {
   const seeded = seedIfEmpty(db);
   if (seeded) console.log(`Empty database: seeded ${seeded.stores} stores and ${seeded.products} products of sample demo data.`);
+  const users = seedDemoUsers(db, config.demoPassword);
+  if (users.created || users.updated) console.log(`Demo sign-in accounts: ${users.created} created, ${users.updated} updated (demo only).`);
 }
 
-const app = buildApp(db, { logger: { level: config.logLevel }, corsOrigins: config.corsOrigins, holdMinutes: config.holdMinutes });
+let authSecret = config.authSecret;
+if (!authSecret) {
+  authSecret = randomBytes(32).toString("hex");
+  console.warn("AUTH_SECRET is not set: using a random secret for this process. Sign-ins end when the server restarts. Set AUTH_SECRET in production.");
+}
+
+const app = buildApp(db, { logger: { level: config.logLevel }, corsOrigins: config.corsOrigins, holdMinutes: config.holdMinutes, auth: { secret: authSecret, ttlMinutes: config.tokenTtlMinutes } });
 
 for (const signal of ["SIGINT", "SIGTERM"] as const) {
   process.once(signal, async () => {

@@ -4,14 +4,17 @@
  *
  *   npm run db:setup   create the schema and seed only if the database is empty
  *   npm run db:seed    wipe and re-seed (all demo data is replaced)
+ *
+ * Both also create the demo sign-in accounts (password from DEMO_PASSWORD).
  */
 import { openDb, tx, type DB } from "./db.ts";
 import { loadConfig } from "./config.ts";
+import { seedDemoUsers } from "./auth.ts";
 import { PRODUCTS } from "../web/src/data/products.ts";
 import { STORES } from "../web/src/data/stores.ts";
 import { freshData } from "../web/src/state/logic.ts";
 
-const TABLES = ["notifications", "movements", "idempotency_keys", "reservation_items", "reservations", "inventory", "products", "stores", "meta"];
+const TABLES = ["users", "notifications", "movements", "idempotency_keys", "reservation_items", "reservations", "inventory", "products", "stores", "meta"];
 
 export function isSeeded(db: DB) {
   return ((db.prepare("SELECT COUNT(*) AS n FROM stores").get() as { n: number }).n ?? 0) > 0;
@@ -61,10 +64,12 @@ if (import.meta.main) {
   const db = openDb(config.dbPath);
   const onlyIfEmpty = process.argv.includes("--if-empty");
   const result = onlyIfEmpty ? seedIfEmpty(db) : seed(db);
+  const users = seedDemoUsers(db, config.demoPassword);
   console.log(
     result
       ? `Seeded ${config.dbPath}: ${result.stores} stores, ${result.products} products, ${result.reservations} reservations, ${result.movements} stock movements (sample demo data).`
       : `${config.dbPath} already has data; nothing to seed. Run "npm run db:seed" to reset it.`,
   );
+  console.log(`Demo accounts: ${users.accounts} (${users.created} created). Demo only: see README for the sign-in details.`);
   db.close();
 }

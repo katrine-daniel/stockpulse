@@ -21,6 +21,8 @@ All stores, products and stock are **sample demo data** (5 fictional Gurgaon sto
 |---|---|
 | 200 / 201 / 204 | OK / created / deleted |
 | 400 | Invalid input: `validation_error`, `invalid_json`, `missing_idempotency_key`, `missing_client_id`, `invalid_body`, `invalid_location` |
+| 401 | `unauthorized`: missing, invalid or expired sign-in token · `invalid_credentials`: wrong email or password |
+| 403 | `forbidden`: signed in, but the account doesn't manage that store |
 | 404 | `not_found`: unknown product, store, inventory row, reservation or route |
 | 409 | `insufficient_stock`, `version_conflict`, `not_cancellable`, `invalid_transition` |
 | 422 | `idempotency_key_reused`: same key, different request |
@@ -32,6 +34,7 @@ All stores, products and stock are **sample demo data** (5 fictional Gurgaon sto
 |---|---|---|
 | `Idempotency-Key` | `POST /api/reservations` (required) | 8–100 chars. Retrying with the same key returns the first answer (`Idempotent-Replayed: true`) instead of reserving twice. |
 | `X-Client-Id` | reservations, notifications | 8–64 letters, digits or dashes identifying a browser. Marks "my" reservations and owns alerts. Not authentication. |
+| `Authorization` | retailer actions | `Bearer <token>` from `POST /api/auth/login`. Required by `PATCH /api/inventory/:id` and `PATCH /api/reservations/:id`; accepted by `DELETE /api/reservations/:id`. |
 
 CORS allows the origins in `CORS_ORIGINS` (default: localhost:5173 and https://katrine-daniel.github.io).
 
@@ -46,6 +49,33 @@ Expired pickup holds are released before every `/api/*` request and every 30 sec
 
 ### `GET /`
 Name, short description and the list of endpoints.
+
+## Sign-in (retailers and admins)
+
+Shoppers never sign in. Stock changes and pickup order updates need a retailer or admin account:
+
+| Role | May change |
+|---|---|
+| `admin` | every store |
+| `retailer` | only its own store (`storeId`); other stores get 403 `forbidden` |
+
+Passwords are stored only as scrypt hashes with a random salt per user. Tokens are signed with HMAC-SHA256 using `AUTH_SECRET` and expire after `TOKEN_TTL_MINUTES` (default 120). If `AUTH_SECRET` is not set, the server makes a random one at startup (and logs a warning), so sign-ins end on every restart.
+
+**Demo accounts (demo only).** The sample database has one admin and one retailer per store, all with the password from `DEMO_PASSWORD` (default `stockpulse-demo`): `admin@stockpulse.demo`, `retailer.s1@stockpulse.demo` … `retailer.s5@stockpulse.demo`. They are public on purpose so anyone can try the dashboard; they only exist in the sample data.
+
+### `POST /api/auth/login`
+Body: `{ "email": "retailer.s1@stockpulse.demo", "password": "stockpulse-demo" }`.
+
+- **200** `{ token, tokenType: "Bearer", expiresAt, user: { id, email, role, storeId } }` (`storeId` is `null` for an admin)
+- **401** `invalid_credentials` with the same message for a wrong password and an unknown email
+
+```bash
+curl -X POST http://localhost:3000/api/auth/login -H "Content-Type: application/json" \
+  -d '{"email":"retailer.s1@stockpulse.demo","password":"stockpulse-demo"}'
+```
+
+### `GET /api/auth/me`
+Header `Authorization: Bearer <token>`. Returns the signed-in user, or 401 `unauthorized` if the token is missing, changed or expired.
 
 ## Products
 
@@ -88,6 +118,7 @@ Inventory rows: `{ id, storeId, productId, qty, version, updatedAt }`.
 The product's row at every store.
 
 ### `PATCH /api/inventory/:id`
+Needs `Authorization: Bearer <token>` for an admin or the store's retailer (401 / 403 otherwise).
 Body: exactly one of
 - `{ "qty": 12 }`: set the count (recorded as an `adjustment`)
 - `{ "delta": 20, "reason": "restock" }`: change it (`reason`: `restock` | `adjustment` | `sale`)
@@ -123,10 +154,10 @@ curl -X POST http://localhost:3000/api/reservations \
 ### `GET /api/reservations/:id`
 
 ### `PATCH /api/reservations/:id`
-`{ "status": "Ready" }` or `{ "status": "Completed" }` (retailer actions). Other transitions get 409 `invalid_transition`.
+`{ "status": "Ready" }` or `{ "status": "Completed" }`. Retailer action: needs `Authorization: Bearer <token>` for an admin or the store's retailer (401 / 403 otherwise). Other transitions get 409 `invalid_transition`.
 
 ### `DELETE /api/reservations/:id`
-Cancels an open reservation and restores its stock exactly once. Cancelling a completed, cancelled or expired one gets 409 `not_cancellable`.
+Cancels an open reservation and restores its stock exactly once. Allowed for the shopper who made it (same `X-Client-Id`) or with a token for an admin or the store's retailer; anyone else gets 401 (no token) or 403 (another store). Cancelling a completed, cancelled or expired one gets 409 `not_cancellable`.
 
 ## Notifications (back-in-stock alerts)
 

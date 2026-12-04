@@ -46,6 +46,14 @@ interface Options {
   headers?: Record<string, string>;
   timeoutMs?: number;
   signal?: AbortSignal;
+  /** Retailer action: send the sign-in token, and end the session if the server rejects it (401). */
+  auth?: boolean;
+}
+
+// Set by lib/auth.ts, which imports this module (kept as hooks to avoid an import cycle).
+let authHooks: { header: () => Record<string, string>; rejected: (message: string) => void } | null = null;
+export function setAuthHooks(h: typeof authHooks) {
+  authHooks = h;
 }
 
 /** Calls the API and returns the `data` field, or throws ApiError with the server's error code. */
@@ -58,7 +66,7 @@ export async function api<T>(path: string, opts: Options = {}): Promise<T> {
   try {
     res = await fetch(`${API_URL}${path}`, {
       method: opts.method ?? "GET",
-      headers: { "X-Client-Id": getClientId(), ...(opts.body !== undefined ? { "Content-Type": "application/json" } : {}), ...opts.headers },
+      headers: { "X-Client-Id": getClientId(), ...(opts.body !== undefined ? { "Content-Type": "application/json" } : {}), ...(opts.auth ? authHooks?.header() : {}), ...opts.headers },
       body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
       signal: ctrl.signal,
     });
@@ -75,6 +83,7 @@ export async function api<T>(path: string, opts: Options = {}): Promise<T> {
   } catch {
     /* non-JSON body */
   }
+  if (res.status === 401 && opts.auth && authHooks?.header().Authorization) authHooks.rejected(json.error?.message ?? "Please sign in again.");
   if (!res.ok) throw new ApiError(res.status, json.error?.code ?? "http_error", json.error?.message ?? `Request failed (${res.status}).`, json.error?.details);
   return json.data as T;
 }

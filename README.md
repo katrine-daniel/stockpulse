@@ -67,6 +67,8 @@ No external API keys or paid services.
 
 **Stores**: list and schematic map, distance, opening hours with open/closed status, stock on hand, last update, Directions (opens Google Maps), "check stock of" any product.
 
+**Retailer sign-in**: with the API, the Retailer page asks for a sign-in. An **admin** manages every store; a **retailer** account manages one store, and the store picker only shows that store. Passwords are scrypt-hashed, tokens are HMAC-signed and expire; the token is kept in `sessionStorage` (this tab only). Demo accounts are listed on the sign-in card, clearly marked **demo only** (see [Demo accounts](#demo-accounts)). The offline demo needs no sign-in.
+
 **Retailer dashboard**: total products, total inventory, low-stock items, pending reservations; sales and stock chart with weekly revenue; restock recommendations from sales speed; current stockouts with estimated missed sales; inventory table with inline editing, +20 restock and a per-product history panel; recent orders (mark ready, complete, cancel); top sellers, shelf health, value by category.
 
 **Stockout impact simulator**: pick a product and set stores, inventory, demand and units per shopper. The same crowd runs with stale counts and with live counts; it compares fulfilment, missed customers, lost sales, revenue lost and wasted trips. It's a what-if model in the browser (`web/src/lib/simulator.ts`) and doesn't change stock.
@@ -119,15 +121,30 @@ Full reference with examples: **[docs/API.md](docs/API.md)**. Every response is 
 | GET | `/api/products/:id` | Product with stock at every store |
 | GET | `/api/stores` · `/api/stores/:id` | Stores with distance and stock summary · one store with its inventory |
 | GET | `/api/inventory` · `/api/inventory/:productId` | Inventory rows |
-| PATCH | `/api/inventory/:id` | `{ qty }` or `{ delta, reason }`, optional `expectedVersion` |
+| POST | `/api/auth/login` | Email + password → signed token (retailers and admins) |
+| GET | `/api/auth/me` | The signed-in user |
+| PATCH | `/api/inventory/:id` | 🔒 `{ qty }` or `{ delta, reason }`, optional `expectedVersion` |
 | GET | `/api/movements` | Stock change history |
 | POST | `/api/reservations` | Needs `Idempotency-Key`; 201, or 409 when stock is short |
 | GET | `/api/reservations` · `/api/reservations/:id` | List (`mine`, `storeId`, `status`) · one |
-| PATCH | `/api/reservations/:id` | `{ status: "Ready" | "Completed" }` |
-| DELETE | `/api/reservations/:id` | Cancel and restore stock |
+| PATCH | `/api/reservations/:id` | 🔒 `{ status: "Ready" | "Completed" }` |
+| DELETE | `/api/reservations/:id` | Cancel and restore stock (the shopper who made it, or 🔒 the store's retailer / admin) |
 | GET/POST/DELETE | `/api/notifications` | Back-in-stock alerts (needs `X-Client-Id`) |
 | GET | `/api/analytics` · `/api/analytics/stockouts` | KPIs, sales, restock recommendations · stockouts with estimated lost sales |
 | GET | `/api/events` | Server-Sent Events |
+
+🔒 = needs `Authorization: Bearer <token>`. A retailer may only act on their own store (403 otherwise); an admin may act on all.
+
+### Demo accounts
+
+**Demo only.** These public sample logins exist so anyone can try the retailer dashboard. They are created with the sample data (`npm run db:setup`, `npm run db:seed`, or on server start).
+
+| Email | Role | Stores |
+|---|---|---|
+| `admin@stockpulse.demo` | admin | all |
+| `retailer.s1@stockpulse.demo` … `retailer.s5@stockpulse.demo` | retailer | one each (s1–s5) |
+
+Password for all: `stockpulse-demo` (set `DEMO_PASSWORD` to change it; the sign-in card shows the default).
 
 ## Database
 
@@ -144,6 +161,7 @@ SQLite file at `DB_PATH`. The schema is created by numbered migrations in `src/d
 | `movements` | Every stock change: sale, restock, adjustment, reservation, release |
 | `notifications` | Back-in-stock alerts per browser |
 | `meta` | Seed time and data kind (`sample`) |
+| `users` | Retailer and admin accounts: email, scrypt password hash, role, store (migration 2) |
 
 ## Environment variables
 
@@ -156,7 +174,10 @@ SQLite file at `DB_PATH`. The schema is created by numbered migrations in `src/d
 | `DB_PATH` | `data/stockpulse.db` | `/var/data/stockpulse.db` on Render's disk |
 | `CORS_ORIGINS` | localhost:5173, GitHub Pages | Comma-separated |
 | `HOLD_MINUTES` | `120` | Reservation hold time |
-| `SEED_ON_START` | `true` | Seed sample data when the database is empty |
+| `SEED_ON_START` | `true` | Seed sample data when the database is empty, and create the demo accounts |
+| `AUTH_SECRET` | random per start | Signs sign-in tokens. At least 32 characters. Set it in production (Render generates one); without it, sign-ins end on every restart |
+| `TOKEN_TTL_MINUTES` | `120` | How long a sign-in lasts |
+| `DEMO_PASSWORD` | `stockpulse-demo` | Password of the public demo accounts (demo only, not a secret) |
 | `LOG_LEVEL` | `info` | |
 
 **Web app** (Vite, built into the JavaScript, so never put secrets here; see [web/.env.example](web/.env.example))
@@ -176,7 +197,7 @@ One-time setup:
 2. After the API is deployed: **Settings → Secrets and variables → Actions → Variables → New repository variable** `VITE_API_URL` = your Render URL (e.g. `https://stockpulse-api.onrender.com`). Then re-run the Pages workflow. Until then, the live site runs the offline demo.
 
 ### API: Render
-[render.yaml](render.yaml) is a Render Blueprint: Node 24, `npm ci --omit=dev`, `npm start`, health check `/health`, `HOST=0.0.0.0`, CORS for the Pages domain, and a 1 GB **persistent disk** at `/var/data` for the SQLite file.
+[render.yaml](render.yaml) is a Render Blueprint: Node 24, `npm ci --omit=dev`, `npm start`, health check `/health`, `HOST=0.0.0.0`, CORS for the Pages domain, a generated `AUTH_SECRET`, the demo password, and a 1 GB **persistent disk** at `/var/data` for the SQLite file.
 
 1. Render dashboard → **New → Blueprint** → connect this repository → apply.
 2. Wait for the deploy and open `https://<your-service>.onrender.com/health`. It should return `"status": "ok"`.
@@ -189,7 +210,7 @@ If you later need several API instances or managed backups, move to PostgreSQL. 
 ## Testing
 
 ```bash
-npm test          # 41 tests
+npm test          # 58 tests
 npm run typecheck
 npm run build
 ```
@@ -204,7 +225,14 @@ npm run build
 - back-in-stock alerts, analytics from the database, CORS, error shapes (404, invalid JSON)
 - **data persists after a restart** and isn't re-seeded
 
-`test/web-logic.test.ts` (18 tests) covers the shared logic and the simulator maths.
+`test/auth.test.ts` (13 tests) covers sign-in and roles:
+- passwords are salted scrypt hashes, never stored in plain text; demo accounts are seeded idempotently
+- login success, and the same generic 401 for a wrong password or unknown email
+- missing, tampered, expired and foreign-secret tokens → 401
+- 401 without a token, 403 for a retailer on another store, admin allowed everywhere; shoppers cancel their own reservations
+- a database from before accounts existed upgrades and keeps its data
+
+`test/web-logic.test.ts` (22 tests) covers the shared logic, the simulator maths and the browser session helpers.
 
 CI ([ci.yml](.github/workflows/ci.yml)) runs typecheck, tests and build on every push.
 
@@ -213,6 +241,7 @@ CI ([ci.yml](.github/workflows/ci.yml)) runs typecheck, tests and build on every
 ```
 src/                 Fastify API
   app.ts             routes, validation, CORS, errors, SSE
+  auth.ts            password hashing, signed tokens, roles, demo accounts
   services.ts        database reads/writes and business rules
   db.ts              connection + migrations
   seed.ts            sample data (npm run db:seed)
@@ -222,8 +251,9 @@ web/src/             React app
   state/logic.ts     shared business rules (used by API and offline demo)
   state/DemoStore.tsx  data provider: API mode with SSE, or offline demo
   lib/api.ts         API client · lib/useRemote.ts search and analytics hooks
+  lib/auth.ts        retailer sign-in session (sessionStorage) · lib/session.ts helpers
   pages/             Shop, Stores, ProductDetail, Pickups, Retailer, Simulator, How it works
-test/                API and logic tests
+test/                API, auth and logic tests
 docs/                API reference, screenshots
 render.yaml          Render Blueprint · .github/workflows: CI and Pages
 ```
@@ -231,7 +261,8 @@ render.yaml          Render Blueprint · .github/workflows: CI and Pages
 ## Known limitations
 
 - **Sample data.** Stores, products, stock and sales history are fictional; "updated X ago" times start out simulated.
-- **No accounts.** "My pickups" and alerts are tied to a random browser id (`X-Client-Id`), not a login, and retailer actions aren't protected. Fine for a demo, not for production.
+- **Shoppers have no accounts.** "My pickups" and alerts are tied to a random browser id (`X-Client-Id`), not a login. Retailer actions need a sign-in, but the demo accounts are public by design.
+- **Sign-in tokens can't be revoked early.** They are stateless and expire after `TOKEN_TTL_MINUTES`; signing out removes the token from the browser. Changing `AUTH_SECRET` ends every sign-in.
 - **Single instance.** SQLite on one disk suits one API instance. Scaling out would need PostgreSQL.
 - **Render free plan** has no persistent disk (data resets) and sleeps when idle; see [Deployment](#deployment).
 - **The map is a schematic** of the sample store coordinates, not a street map. Directions open Google Maps.
