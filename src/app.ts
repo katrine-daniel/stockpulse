@@ -7,6 +7,7 @@ import { SCHEMA_VERSION } from "./db.ts";
 import { ApiError, badRequest } from "./errors.ts";
 import { Auth, assertStoreAccess, bearer, unauthorized, type User } from "./auth.ts";
 import { Services, distanceKm, inventory, product, store, type ChangeEvent } from "./services.ts";
+import { forViewer } from "./privacy.ts";
 import { computeAnalytics, computeStockouts } from "../web/src/state/logic.ts";
 
 export interface AppOptions {
@@ -19,6 +20,8 @@ export interface AppOptions {
   sweepMs?: number;
   /** Sign-in token settings. Without a secret, a random one is used (tokens end at restart). */
   auth?: { secret?: string; ttlMinutes?: number };
+  /** How often to delete old data (Services.cleanup), also run once at start (ms). 0 turns it off. */
+  cleanupMs?: number;
 }
 
 /* ---------- request schemas ---------- */
@@ -27,6 +30,9 @@ const ID = { type: "string", minLength: 1, maxLength: 40, pattern: "^[A-Za-z0-9_
 const STORE_SCOPE = { type: "string", pattern: "^(all|[A-Za-z0-9_-]{1,40})$" } as const;
 const LAT = { type: "number", minimum: -90, maximum: 90 } as const;
 const LNG = { type: "number", minimum: -180, maximum: 180 } as const;
+/** Free text (names, notes, pickup slots): no control characters and no angle brackets. Trimmed when saved. */
+const SAFE_TEXT = "^[^\\u0000-\\u001F\\u007F<>]*$";
+const text = (maxLength: number) => ({ type: "string", maxLength, pattern: SAFE_TEXT }) as const;
 
 const reservationBody = {
   type: "object",
@@ -40,8 +46,8 @@ const reservationBody = {
       type: "array", minItems: 1, maxItems: 10,
       items: { type: "object", required: ["productId", "qty"], additionalProperties: false, properties: { productId: ID, qty: { type: "integer", minimum: 1, maximum: 5 } } },
     },
-    customer: { type: "string", maxLength: 40 },
-    pickupSlot: { type: "string", maxLength: 60 },
+    customer: text(40),
+    pickupSlot: text(60),
   },
 } as const;
 
@@ -53,7 +59,7 @@ const inventoryPatch = {
     qty: { type: "integer", minimum: 0, maximum: 9999 },
     delta: { type: "integer", minimum: -9999, maximum: 9999, not: { const: 0 } },
     reason: { type: "string", enum: ["restock", "adjustment", "sale"] },
-    note: { type: "string", maxLength: 120 },
+    note: text(120),
     expectedVersion: { type: "integer", minimum: 0 },
   },
 } as const;
@@ -63,12 +69,13 @@ const loginBody = {
   required: ["email", "password"],
   additionalProperties: false,
   properties: {
-    email: { type: "string", minLength: 3, maxLength: 254 },
+    email: { type: "string", minLength: 3, maxLength: 254, pattern: "^\\s*[^\\s@]+@[^\\s@]+\\.[^\\s@]+\\s*$" },
     password: { type: "string", minLength: 1, maxLength: 200 },
   },
 } as const;
 
 const CLIENT_ID = /^[A-Za-z0-9-]{8,64}$/;
+const IDEMPOTENCY_KEY = /^[A-Za-z0-9_.:-]{8,100}$/;
 
 function clientIdOf(req: FastifyRequest, required: true): string;
 function clientIdOf(req: FastifyRequest, required?: false): string | undefined;
@@ -82,7 +89,9 @@ function clientIdOf(req: FastifyRequest, required = false) {
 const ok = (data: unknown, meta?: Record<string, unknown>) => (meta ? { data, meta } : { data });
 
 export function buildApp(db: DB, opts: AppOptions = {}) {
-  const app = Fastify({ logger: opts.logger ?? false, bodyLimit: 32 * 1024 });
+  // removeAdditional: false makes `additionalProperties: false` reject unknown fields (400)
+  // instead of silently dropping them, which is Fastify's default.
+  const app = Fastify({ logger: opts.logger ?? false, bodyLimit: 32 * 1024, ajv: { customOptions: { removeAdditional: false } } });
   const bus = new EventEmitter();
   bus.setMaxListeners(0);
   const svc = new Services(db, { now: opts.now, holdMinutes: opts.holdMinutes, emit: (e) => bus.emit("change", e) });
@@ -93,6 +102,16 @@ export function buildApp(db: DB, opts: AppOptions = {}) {
 
   /** The signed-in retailer or admin; 401 without a valid `Authorization: Bearer` token. */
   const requireUser = (req: FastifyRequest): User => auth.verify(bearer(req.headers.authorization));
+  /** The signed-in user if a valid token was sent, otherwise null. For reads: a bad token just means the public view. */
+  const optionalUser = (req: FastifyRequest): User | null => {
+    const token = bearer(req.headers.authorization);
+    if (!token) return null;
+    try {
+      return auth.verify(token);
+    } catch {
+      return null;
+    }
+  };
 
   app.register(cors, {
     origin: (origin, cb) => cb(null, !origin || allowed.has(origin)),
@@ -125,6 +144,22 @@ export function buildApp(db: DB, opts: AppOptions = {}) {
 
   if (opts.sweepMs !== 0) {
     const timer = setInterval(() => svc.expireDue(), opts.sweepMs ?? 30_000);
+    timer.unref();
+    app.addHook("onClose", async () => clearInterval(timer));
+  }
+
+  // Old data cleanup: once at start, then on a timer. Counts are logged when anything was removed.
+  if (opts.cleanupMs !== 0) {
+    const runCleanup = () => {
+      try {
+        const removed = svc.cleanup();
+        if (Object.values(removed).some((n) => n > 0)) app.log.info({ removed }, "cleanup: removed old data");
+      } catch (err) {
+        app.log.error(err, "cleanup failed");
+      }
+    };
+    app.addHook("onReady", async () => runCleanup());
+    const timer = setInterval(runCleanup, opts.cleanupMs ?? 60 * 60_000);
     timer.unref();
     app.addHook("onClose", async () => clearInterval(timer));
   }
@@ -272,8 +307,8 @@ export function buildApp(db: DB, opts: AppOptions = {}) {
 
   app.post("/api/reservations", { schema: { body: reservationBody } }, async (req, reply) => {
     const key = req.headers["idempotency-key"];
-    if (typeof key !== "string" || key.length < 8 || key.length > 100) {
-      throw badRequest("missing_idempotency_key", "Send an Idempotency-Key header (8–100 characters). Reuse it when retrying the same request.");
+    if (typeof key !== "string" || !IDEMPOTENCY_KEY.test(key)) {
+      throw badRequest("missing_idempotency_key", "Send an Idempotency-Key header (8–100 letters, digits or _ . : -). Reuse it when retrying the same request.");
     }
     const b = req.body as { storeId: string; productId?: string; qty?: number; items?: { productId: string; qty: number }[]; customer?: string; pickupSlot?: string };
     if (!b.items && !b.productId) throw badRequest("invalid_body", 'Send "items" or "productId".');
@@ -283,7 +318,9 @@ export function buildApp(db: DB, opts: AppOptions = {}) {
     try {
       const r = svc.createReservation(input, key, clientId);
       if (r.replayed) reply.header("Idempotent-Replayed", "true");
-      return reply.code(r.status).send(r.body);
+      // Only the caller who sent this request and key gets this answer, so it shows every detail.
+      const body = r.body as { data?: Parameters<typeof forViewer>[0] };
+      return reply.code(r.status).send(r.status === 201 && body.data ? ok({ ...body.data, redacted: false }) : r.body);
     } catch (err) {
       // Remember stock failures under the key too, so a retry gets the same answer.
       if (err instanceof ApiError && err.status === 409) svc.rememberFailure(key, input, clientId, err);
@@ -297,12 +334,15 @@ export function buildApp(db: DB, opts: AppOptions = {}) {
     async (req) => {
       const q = req.query as { mine?: boolean; storeId?: string; status?: string; limit: number };
       const clientId = q.mine ? clientIdOf(req, true) : clientIdOf(req);
-      const rows = svc.listReservations({ ...q, clientId, mineOnly: q.mine });
+      const user = optionalUser(req);
+      const rows = svc.listReservations({ ...q, clientId, mineOnly: q.mine }).map((r) => forViewer(r, user));
       return ok(rows, { count: rows.length });
     },
   );
 
-  app.get("/api/reservations/:id", { schema: { params: { type: "object", properties: { id: ID } } } }, async (req) => ok(svc.getReservation((req.params as { id: string }).id, clientIdOf(req))));
+  app.get("/api/reservations/:id", { schema: { params: { type: "object", properties: { id: ID } } } }, async (req) =>
+    ok(forViewer(svc.getReservation((req.params as { id: string }).id, clientIdOf(req)), optionalUser(req))),
+  );
 
   app.patch(
     "/api/reservations/:id",
@@ -311,7 +351,7 @@ export function buildApp(db: DB, opts: AppOptions = {}) {
       const user = requireUser(req);
       const { id } = req.params as { id: string };
       assertStoreAccess(user, svc.getReservation(id).storeId);
-      return ok(svc.setReservationStatus(id, (req.body as { status: "Ready" | "Completed" }).status, clientIdOf(req)));
+      return ok(forViewer(svc.setReservationStatus(id, (req.body as { status: "Ready" | "Completed" }).status, clientIdOf(req)), user));
     },
   );
 
@@ -320,12 +360,14 @@ export function buildApp(db: DB, opts: AppOptions = {}) {
     const { id } = req.params as { id: string };
     const clientId = clientIdOf(req);
     const r = svc.getReservation(id, clientId);
+    let user: User | null = null;
     if (!r.mine) {
       const token = bearer(req.headers.authorization);
       if (!token) throw unauthorized("Only the shopper who made this reservation, or a signed-in retailer for its store, can cancel it.");
-      assertStoreAccess(auth.verify(token), r.storeId);
+      user = auth.verify(token);
+      assertStoreAccess(user, r.storeId);
     }
-    return ok(svc.releaseReservation(id, "Cancelled", clientId));
+    return ok(forViewer(svc.releaseReservation(id, "Cancelled", clientId), user));
   });
 
   /* ---------- notifications ---------- */
@@ -361,7 +403,7 @@ export function buildApp(db: DB, opts: AppOptions = {}) {
 
   /* ---------- live updates (Server-Sent Events) ---------- */
 
-  app.get("/api/events", { schema: { querystring: { type: "object", properties: { clientId: { type: "string", maxLength: 64 } } } } }, (req: FastifyRequest, reply: FastifyReply) => {
+  app.get("/api/events", { schema: { querystring: { type: "object", additionalProperties: false, properties: { clientId: { type: "string", pattern: CLIENT_ID.source } } } } }, (req: FastifyRequest, reply: FastifyReply) => {
     const { clientId } = req.query as { clientId?: string };
     reply.hijack();
     reply.raw.writeHead(200, {
@@ -374,7 +416,8 @@ export function buildApp(db: DB, opts: AppOptions = {}) {
     reply.raw.write("retry: 3000\n\n");
     const send = (e: ChangeEvent) => {
       if (e.type === "notification" && e.clientId !== clientId) return;
-      const payload = e.type === "notification" ? { type: e.type, notification: e.notification } : e;
+      // Everyone on the stream gets reservation changes, so they carry the public view only.
+      const payload = e.type === "notification" ? { type: e.type, notification: e.notification } : e.type === "reservation" ? { type: e.type, reservation: forViewer({ ...e.reservation, mine: false }, null) } : e;
       reply.raw.write(`data: ${JSON.stringify(payload)}\n\n`);
     };
     const ping = setInterval(() => reply.raw.write(": ping\n\n"), 20_000);

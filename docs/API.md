@@ -20,7 +20,7 @@ All stores, products and stock are **sample demo data** (5 fictional Gurgaon sto
 | Status | When |
 |---|---|
 | 200 / 201 / 204 | OK / created / deleted |
-| 400 | Invalid input: `validation_error`, `invalid_json`, `missing_idempotency_key`, `missing_client_id`, `invalid_body`, `invalid_location` |
+| 400 | Invalid input: `validation_error`, `invalid_json`, `missing_idempotency_key`, `missing_client_id`, `invalid_body`, `invalid_location`. Unknown body or query fields are rejected (`validation_error`), not silently ignored. |
 | 401 | `unauthorized`: missing, invalid or expired sign-in token · `invalid_credentials`: wrong email or password |
 | 403 | `forbidden`: signed in, but the account doesn't manage that store |
 | 404 | `not_found`: unknown product, store, inventory row, reservation or route |
@@ -32,13 +32,17 @@ All stores, products and stock are **sample demo data** (5 fictional Gurgaon sto
 
 | Header | Used by | Meaning |
 |---|---|---|
-| `Idempotency-Key` | `POST /api/reservations` (required) | 8–100 chars. Retrying with the same key returns the first answer (`Idempotent-Replayed: true`) instead of reserving twice. |
+| `Idempotency-Key` | `POST /api/reservations` (required) | 8–100 letters, digits or `_ . : -`. Kept for 24 hours. Retrying with the same key returns the first answer (`Idempotent-Replayed: true`) instead of reserving twice. |
 | `X-Client-Id` | reservations, notifications | 8–64 letters, digits or dashes identifying a browser. Marks "my" reservations and owns alerts. Not authentication. |
-| `Authorization` | retailer actions | `Bearer <token>` from `POST /api/auth/login`. Required by `PATCH /api/inventory/:id` and `PATCH /api/reservations/:id`; accepted by `DELETE /api/reservations/:id`. |
+| `Authorization` | retailer actions | `Bearer <token>` from `POST /api/auth/login`. Required by `PATCH /api/inventory/:id` and `PATCH /api/reservations/:id`; accepted by `DELETE /api/reservations/:id`; on `GET /api/reservations` it unlocks customer details for the account's stores (an invalid token there just gives the public view). |
 
 CORS allows the origins in `CORS_ORIGINS` (default: localhost:5173 and https://katrine-daniel.github.io).
 
 Expired pickup holds are released before every `/api/*` request and every 30 seconds in the background.
+
+**Text input.** Free-text fields (`customer` max 40, `pickupSlot` max 60, `note` max 120 characters) may not contain control characters (such as line breaks) or `<` `>`; they are trimmed before saving. `email` must look like an email address.
+
+**Data retention.** A cleanup job runs when the server starts and then every hour, in one transaction, and logs how many rows it removed: idempotency keys older than 24 hours, stock movements older than 90 days, and cancelled or expired reservations (with their items) closed more than 30 days ago. Open and completed reservations are kept.
 
 ---
 
@@ -137,7 +141,7 @@ Body: `{ "storeId": "s3", "productId": "p13", "qty": 1, "customer": "Riya", "pic
 or several products: `{ "storeId": "s3", "items": [{ "productId": "p13", "qty": 1 }, { "productId": "p01", "qty": 2 }] }`.
 Max 5 units per product.
 
-- **201** with the reservation: `{ id, pickupCode, storeId, customer, items, total, status: "Reserved", createdAt, expiresAt, mine }`
+- **201** with the reservation: `{ id, pickupCode, storeId, customer, items, total, status: "Reserved", createdAt, expiresAt, mine, redacted: false }`
 - **409** `insufficient_stock` with `details.available`. All lines or none: a multi-item reservation never half-applies.
 - Every line is a conditional `UPDATE inventory SET qty = qty - ? WHERE ... AND qty >= ?` inside one transaction, so stock can't be oversold (tested with 500 simultaneous requests for 50 units).
 - Holds expire after `HOLD_MINUTES` (default 120) and their units return to the shelf.
@@ -148,10 +152,14 @@ curl -X POST http://localhost:3000/api/reservations \
   -d '{"storeId":"s3","productId":"p13","qty":1,"customer":"Riya"}'
 ```
 
+### Who sees what
+Reservations are shown in full (customer name and pickup code) only to the shopper who made it (same `X-Client-Id`) and to a signed-in admin or retailer of its store. Everyone else, including the live event stream, gets the public view with `"redacted": true`: the name shortened to its first letter (`"R***"`) and the pickup code hidden (`"SP-****"`). Stock, items, status and times stay visible. The browser's client id is never returned to anyone.
+
 ### `GET /api/reservations?mine=true&storeId=&status=open&limit=200`
-`status`: `open` (Reserved + Ready), `Reserved`, `Ready`, `Completed`, `Cancelled`, `Expired`. `mine=true` needs `X-Client-Id`.
+`status`: `open` (Reserved + Ready), `Reserved`, `Ready`, `Completed`, `Cancelled`, `Expired`. `mine=true` needs `X-Client-Id`. Each row follows the rules above.
 
 ### `GET /api/reservations/:id`
+Follows the rules above.
 
 ### `PATCH /api/reservations/:id`
 `{ "status": "Ready" }` or `{ "status": "Completed" }`. Retailer action: needs `Authorization: Bearer <token>` for an admin or the store's retailer (401 / 403 otherwise). Other transitions get 409 `invalid_transition`.
@@ -181,5 +189,5 @@ Every out-of-stock store × product with `since`, `perDay` (recent sales rate) a
 ### `GET /api/events?clientId=...`
 Server-Sent Events. Each message is JSON:
 - `{ "type": "inventory", "inventory": {...}, "movement": {...} }`
-- `{ "type": "reservation", "reservation": {...} }`
+- `{ "type": "reservation", "reservation": {...} }`: always the public view (see [Who sees what](#who-sees-what)); a signed-in retailer fetches the full one with `GET /api/reservations/:id`
 - `{ "type": "notification", "notification": {...} }`: only to the matching `clientId`

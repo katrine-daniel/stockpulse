@@ -12,6 +12,16 @@ export interface NotificationDto { id: number; productId: string; createdAt: str
 
 export const toAlert = (n: NotificationDto): StockAlert => ({ id: n.id, productId: n.productId, createdAt: n.createdAt, notifiedAt: n.notifiedAt, notifiedStoreId: n.notifiedStoreId });
 
+/**
+ * Merges a reservation update into what the browser already has. Live updates carry the public
+ * view (name shortened, pickup code hidden), so they never replace details already known here,
+ * and "mine" stays true once this browser placed it.
+ */
+export function mergeOrder(existing: Order | undefined, incoming: Order): Order {
+  const keep = incoming.redacted && existing && !existing.redacted ? { customer: existing.customer, pickupCode: existing.pickupCode, redacted: false } : {};
+  return { ...incoming, ...keep, mine: Boolean(existing?.mine || incoming.mine) };
+}
+
 export interface ApiSnapshot {
   inventory: InventoryDto[];
   orders: Order[];

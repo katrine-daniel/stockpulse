@@ -78,6 +78,11 @@ export interface Order {
   channel: "Pickup" | "In-store";
   /** True when placed from the shopper app in this demo. */
   mine: boolean;
+  /**
+   * API only: true when the server sent the public view (customer name shortened, pickup code
+   * hidden) because this browser didn't place it and no retailer for its store is signed in.
+   */
+  redacted?: boolean;
   pickupSlot?: string;
   createdAt: string;
   /** Pickup holds release their units back to the shelf after this time. */

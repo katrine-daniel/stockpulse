@@ -65,3 +65,34 @@ A commit can't contain its own hash, so each entry names its commit message, and
 - Manual browser check (API on port 3100, Vite on 5173): sign-in card with demo accounts → wrong password shows "Email or password is incorrect." → retailer s1 signs in, picker shows only Aravali Fresh Market, restock saved through the API (bananas 0 → 24) → a tampered token on the next restock returns to the sign-in card with "Your sign-in is not valid. Please sign in again." → admin sees all 5 stores and "All 5 stores" → Sign out clears the session → with the API stopped, the offline demo opens the dashboard without sign-in.
 
 **Commit:** `feat: retailer sign-in and role-based access for stock changes`
+
+---
+
+## Day 3 – 2026-12-05
+
+**Previous commit:** `d1cd7e7`
+
+**Task:** Privacy and database cleanup.
+
+**Why:** Anyone could list every reservation with the customer's name and pickup code, and the live event stream sent the same details to every open browser. A pickup code is all you need to collect an order, so that was a real leak. The API also quietly kept every idempotency key, movement and closed reservation forever. On top of that, Fastify's default validator silently *dropped* unknown fields instead of rejecting them, so `additionalProperties: false` wasn't doing what the schemas said.
+
+**Changes:**
+- `src/privacy.ts` (new): a reservation is shown in full only to the shopper who made it (same `X-Client-Id`) and to a signed-in admin or retailer of its store. Everyone else gets `"redacted": true` with the name shortened (`"R***"`) and the pickup code hidden (`"SP-****"`). Applied to `GET /api/reservations`, `GET /api/reservations/:id`, the PATCH/DELETE responses and the SSE stream (always the public view). Client ids are never returned. On reads, a bad token just gives the public view instead of a 401.
+- Validation: unknown body and query fields now get 400 `validation_error` (AJV `removeAdditional: false`). Free text (`customer`, `pickupSlot`, `note`) rejects control characters and `<` `>` and is trimmed before saving (a blank note falls back to the default). Stricter `Idempotency-Key` format, an email format on login, and a client id pattern on `/api/events`.
+- Cleanup: `Services.cleanup()` deletes idempotency keys older than 24 h, movements older than 90 days, and cancelled/expired reservations (and their items first) closed more than 30 days ago, all in one transaction. It runs at server start and every hour (`cleanupMs` option) and logs counts when it removed anything. Open and completed reservations are kept.
+- Migration 3 (append-only): indexes `idempotency_keys_created` and `reservations_closed` for the cleanup queries (old movements use the existing `movements_at`).
+- Expiry sweeper checked: a new test proves the background timer releases expired holds with no request, exactly once.
+- Frontend (API mode): reservations are loaded with the sign-in token when there is one (`auth: "optional"`, which never ends the session), reloaded on sign-in and sign-out, and a new reservation arriving on the live stream is fetched in full when the signed-in retailer manages its store. A new pure helper `mergeOrder` makes sure a public live update never overwrites details the browser already has (your own pickup code stays visible). Offline demo unchanged.
+
+**Files modified:**
+- `src/privacy.ts` (new), `src/app.ts`, `src/services.ts`, `src/db.ts` (migration 3)
+- `web/src/lib/api.ts`, `web/src/lib/snapshot.ts`, `web/src/state/DemoStore.tsx`, `web/src/data/types.ts`
+- `test/privacy.test.ts` (new), `test/web-logic.test.ts`
+- `docs/API.md`, `README.md`, `DEVELOPMENT_LOG.md`
+
+**Tests:**
+- `npm test`: 72/72 pass (23 API, 13 auth, 13 privacy (new), 23 logic (1 new)). The privacy tests cover masking for the public, another store's retailer and a bad token versus full details for the owner, the store's retailer and an admin; no client id in any response; the SSE stream sends only the public view (real HTTP connection); unknown fields, control characters, markup, over-long text and malformed keys, emails and client ids rejected; trimming; the sweeper; cleanup counts, boundaries (23 h / 25 h, 89 / 91 days, 29 / 31 days), no orphaned items, idempotent re-run, index use (`EXPLAIN QUERY PLAN`) and cleanup at start.
+- `npm run typecheck`: clean. `npm run build`: passes (main bundle 401.2 kB, 120.8 kB gzip).
+- Manual browser check (API on port 3100, Vite on 5173): `curl` of the public list shows `"customer":"A***","pickupCode":"SP-****"`. Signed in as the store s1 demo retailer, another shopper's reservation shows "Meera Iyer"; a new reservation made with `curl` while signed in appeared live as "Kabir Singh" (fetched in full after the public event). Signing out reloads reservations. No console errors. Servers stopped afterwards.
+
+**Commit:** `feat: hide customer details from public reservation views and clean up old data`

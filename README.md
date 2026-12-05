@@ -51,7 +51,7 @@ flowchart LR
 | Frontend | React 19, TypeScript, Tailwind CSS 4, Vite, Lucide icons, hand-built SVG charts |
 | Backend | Node.js 24, Fastify 5 (JSON-schema validation), `@fastify/cors`, Server-Sent Events |
 | Database | SQLite via Node's built-in `node:sqlite`, WAL mode, numbered migrations |
-| Tests | `node:test`: 23 API tests, 18 logic tests |
+| Tests | `node:test`: 23 API, 13 auth, 13 privacy and 23 logic tests |
 | Hosting | GitHub Pages (frontend, GitHub Actions), Render (API, `render.yaml`) |
 
 No external API keys or paid services.
@@ -68,6 +68,8 @@ No external API keys or paid services.
 **Stores**: list and schematic map, distance, opening hours with open/closed status, stock on hand, last update, Directions (opens Google Maps), "check stock of" any product.
 
 **Retailer sign-in**: with the API, the Retailer page asks for a sign-in. An **admin** manages every store; a **retailer** account manages one store, and the store picker only shows that store. Passwords are scrypt-hashed, tokens are HMAC-signed and expire; the token is kept in `sessionStorage` (this tab only). Demo accounts are listed on the sign-in card, clearly marked **demo only** (see [Demo accounts](#demo-accounts)). The offline demo needs no sign-in.
+
+**Privacy and data retention**: customer names and pickup codes are shown only to the shopper who reserved and to a retailer or admin of that store; everyone else (and the live stream) sees `R***` and `SP-****`, and browser ids are never returned. Unknown request fields are rejected and free text is checked and trimmed. A cleanup job removes idempotency keys after 24 hours, stock movements after 90 days and cancelled or expired reservations after 30 days.
 
 **Retailer dashboard**: total products, total inventory, low-stock items, pending reservations; sales and stock chart with weekly revenue; restock recommendations from sales speed; current stockouts with estimated missed sales; inventory table with inline editing, +20 restock and a per-product history panel; recent orders (mark ready, complete, cancel); top sellers, shelf health, value by category.
 
@@ -163,6 +165,8 @@ SQLite file at `DB_PATH`. The schema is created by numbered migrations in `src/d
 | `meta` | Seed time and data kind (`sample`) |
 | `users` | Retailer and admin accounts: email, scrypt password hash, role, store (migration 2) |
 
+Migration 3 adds indexes for the cleanup job. Old data is removed automatically (see [Privacy and data retention](#features)): idempotency keys after 24 h, movements after 90 days, cancelled/expired reservations after 30 days.
+
 ## Environment variables
 
 **API** (`.env`, see [.env.example](.env.example); all optional)
@@ -210,7 +214,7 @@ If you later need several API instances or managed backups, move to PostgreSQL. 
 ## Testing
 
 ```bash
-npm test          # 58 tests
+npm test          # 72 tests
 npm run typecheck
 npm run build
 ```
@@ -232,7 +236,13 @@ npm run build
 - 401 without a token, 403 for a retailer on another store, admin allowed everywhere; shoppers cancel their own reservations
 - a database from before accounts existed upgrades and keeps its data
 
-`test/web-logic.test.ts` (22 tests) covers the shared logic, the simulator maths and the browser session helpers.
+`test/privacy.test.ts` (13 tests) covers privacy and data hygiene:
+- the public, other stores' retailers and bad tokens see `R***` / `SP-****`; the shopper, the store's retailer and admins see details; client ids never appear; the live stream only carries the public view
+- unknown fields, control characters, markup, over-long text, malformed idempotency keys, emails and client ids are rejected; text is trimmed
+- the background sweeper expires holds with no request and releases stock exactly once
+- cleanup removes only old keys, movements and closed reservations (no orphaned items), uses indexes and runs at start
+
+`test/web-logic.test.ts` (23 tests) covers the shared logic, the simulator maths, the browser session helpers and how public reservation updates merge with known details.
 
 CI ([ci.yml](.github/workflows/ci.yml)) runs typecheck, tests and build on every push.
 
@@ -242,6 +252,7 @@ CI ([ci.yml](.github/workflows/ci.yml)) runs typecheck, tests and build on every
 src/                 Fastify API
   app.ts             routes, validation, CORS, errors, SSE
   auth.ts            password hashing, signed tokens, roles, demo accounts
+  privacy.ts         what each caller may see of a reservation
   services.ts        database reads/writes and business rules
   db.ts              connection + migrations
   seed.ts            sample data (npm run db:seed)
@@ -253,7 +264,7 @@ web/src/             React app
   lib/api.ts         API client · lib/useRemote.ts search and analytics hooks
   lib/auth.ts        retailer sign-in session (sessionStorage) · lib/session.ts helpers
   pages/             Shop, Stores, ProductDetail, Pickups, Retailer, Simulator, How it works
-test/                API, auth and logic tests
+test/                API, auth, privacy and logic tests
 docs/                API reference, screenshots
 render.yaml          Render Blueprint · .github/workflows: CI and Pages
 ```

@@ -5,8 +5,8 @@ import { invKey } from "../data/seed.ts";
 import type { Locality, Order, OrderStatus } from "../data/types.ts";
 import { useToast } from "../components/Toast.tsx";
 import { API_URL, ApiError, api, getClientId, newIdempotencyKey } from "../lib/api.ts";
-import "../lib/auth.ts"; // registers the sign-in token for retailer requests
-import { fromApiSnapshot, toAlert, type InventoryDto, type MovementDto, type NotificationDto } from "../lib/snapshot.ts";
+import { getSession, useSession } from "../lib/auth.ts"; // also registers the sign-in token for retailer requests
+import { fromApiSnapshot, mergeOrder, toAlert, type InventoryDto, type MovementDto, type NotificationDto } from "../lib/snapshot.ts";
 import { freshData, parseSaved, reducer, reserve as reserveLocal, type Action, type DemoData, type ReserveInput, type ReserveResult } from "./logic.ts";
 
 export type { DemoData, ReserveResult } from "./logic.ts";
@@ -40,7 +40,7 @@ function loadLocal(): DemoData {
 async function loadSnapshot() {
   const [inventory, orders, movements, alerts] = await Promise.all([
     api<InventoryDto[]>("/api/inventory"),
-    api<Order[]>("/api/reservations?limit=500"),
+    api<Order[]>("/api/reservations?limit=500", { auth: "optional" }),
     api<MovementDto[]>("/api/movements?days=8&limit=5000"),
     api<NotificationDto[]>("/api/notifications"),
   ]);
@@ -119,9 +119,37 @@ export function DemoProvider({ children }: { children: ReactNode }) {
   const applyOrder = useCallback((o: Order) => {
     const d = latest.current;
     const existing = d.orders.find((x) => x.id === o.id);
-    const merged = { ...o, mine: existing?.mine || o.mine };
+    const merged = mergeOrder(existing, o);
     commit({ ...d, orders: existing ? d.orders.map((x) => (x.id === o.id ? merged : x)) : [merged, ...d.orders] });
   }, [commit]);
+
+  /** A new reservation arrived in its public view: a signed-in retailer for its store fetches the full one. */
+  const fetchOrderDetails = useCallback(async (o: Order) => {
+    const user = getSession()?.user;
+    if (!o.redacted || !user || (user.role !== "admin" && user.storeId !== o.storeId)) return;
+    try {
+      applyOrder(await api<Order>(`/api/reservations/${o.id}`, { auth: "optional" }));
+    } catch { /* the public view stays */ }
+  }, [applyOrder]);
+
+  // Signing in or out changes which reservation details the server shows: reload them.
+  const { session } = useSession();
+  const sessionToken = session?.token ?? null;
+  const firstToken = useRef(sessionToken);
+  useEffect(() => {
+    if (mode !== "api" || sessionToken === firstToken.current) return;
+    firstToken.current = sessionToken;
+    let cancelled = false;
+    api<Order[]>("/api/reservations?limit=500", { auth: "optional" })
+      .then((orders) => {
+        if (cancelled) return;
+        const d = latest.current;
+        const mine = new Set(d.orders.filter((o) => o.mine).map((o) => o.id));
+        commit({ ...d, orders: orders.map((o) => ({ ...o, mine: o.mine || mine.has(o.id) })) });
+      })
+      .catch(() => { /* keep what we have; the next resync reloads */ });
+    return () => { cancelled = true; };
+  }, [sessionToken, mode, commit]);
 
   const refreshProduct = useCallback(async (productId: string) => {
     const rows = await api<InventoryDto[]>(`/api/inventory/${productId}`);
@@ -172,7 +200,11 @@ export function DemoProvider({ children }: { children: ReactNode }) {
         es.onmessage = (e) => {
           const ev = JSON.parse(e.data) as ServerEvent;
           if (ev.type === "inventory") applyInventory(ev.inventory, ev.movement);
-          else if (ev.type === "reservation") applyOrder(ev.reservation);
+          else if (ev.type === "reservation") {
+            const isNew = !latest.current.orders.some((o) => o.id === ev.reservation.id);
+            applyOrder(ev.reservation);
+            if (isNew) void fetchOrderDetails(ev.reservation);
+          }
           else if (ev.type === "notification") {
             const d = latest.current;
             commit({ ...d, alerts: d.alerts.some((a) => a.productId === ev.notification.productId) ? d.alerts.map((a) => (a.productId === ev.notification.productId ? toAlert(ev.notification) : a)) : d.alerts });

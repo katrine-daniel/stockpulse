@@ -144,6 +144,16 @@ const MIGRATIONS: { version: number; name: string; sql: string }[] = [
       );
     `,
   },
+  {
+    version: 3,
+    name: "cleanup indexes",
+    sql: `
+      -- For the cleanup job (Services.cleanup): old idempotency keys and old closed reservations.
+      -- Old movements use the existing movements_at index.
+      CREATE INDEX IF NOT EXISTS idempotency_keys_created ON idempotency_keys (created_at);
+      CREATE INDEX IF NOT EXISTS reservations_closed ON reservations (status, updated_at);
+    `,
+  },
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS.at(-1)!.version;

@@ -182,7 +182,7 @@ export class Services {
       if (res.changes === 0) throw conflict("version_conflict", "This stock count changed while saving. Try again.");
       const mvId = Number(
         this.db.prepare("INSERT INTO movements (at, store_id, product_id, type, delta, qty_after, note) VALUES (?, ?, ?, ?, ?, ?, ?)")
-          .run(at, before.store_id, before.product_id, type, delta, target, body.note ?? (type === "restock" ? "Restock" : type === "adjustment" ? "Manual count" : null)).lastInsertRowid,
+          .run(at, before.store_id, before.product_id, type, delta, target, body.note?.trim() || (type === "restock" ? "Restock" : type === "adjustment" ? "Manual count" : null)).lastInsertRowid,
       );
       if (target > 0) this.fireAlerts(before.product_id, before.store_id, at);
       return { row: this.getInventory(id), mv: this.getMovement(mvId) };
@@ -280,7 +280,7 @@ export class Services {
       }
       this.db.prepare(`INSERT INTO reservations (id, pickup_code, store_id, customer, client_id, channel, status, pickup_slot, created_at, expires_at, updated_at)
         VALUES (?, ?, ?, ?, ?, 'Pickup', 'Reserved', ?, ?, ?, ?)`)
-        .run(id, code, input.storeId, (input.customer ?? "").trim().slice(0, 40) || "Guest", clientId ?? null, input.pickupSlot ?? null, at, iso(now + this.holdMinutes * 60_000), at);
+        .run(id, code, input.storeId, (input.customer ?? "").trim().slice(0, 40) || "Guest", clientId ?? null, input.pickupSlot?.trim() || null, at, iso(now + this.holdMinutes * 60_000), at);
       const insItem = this.db.prepare("INSERT INTO reservation_items (reservation_id, product_id, qty, price) VALUES (?, ?, ?, ?)");
       for (const l of lines) {
         insItem.run(id, l.productId, l.qty, l.price);
@@ -363,6 +363,26 @@ export class Services {
       }
     }
     return expired;
+  }
+
+  /**
+   * Deletes data that is no longer needed, in one transaction: idempotency keys older than 24 h
+   * (a retry after that is a new request), stock movements older than 90 days, and cancelled or
+   * expired reservations (with their items) closed more than 30 days ago. Open and completed
+   * reservations are kept. Returns how many rows went from each table.
+   */
+  cleanup() {
+    const now = this.now();
+    const before = (days: number) => iso(now - days * 86_400_000);
+    return tx(this.db, () => {
+      const run = (sql: string, ...args: string[]) => Number(this.db.prepare(sql).run(...args).changes);
+      const closed = "SELECT id FROM reservations WHERE status IN ('Cancelled', 'Expired') AND updated_at < ?";
+      const idempotencyKeys = run("DELETE FROM idempotency_keys WHERE created_at < ?", before(1));
+      const movements = run("DELETE FROM movements WHERE at < ?", before(90));
+      const reservationItems = run(`DELETE FROM reservation_items WHERE reservation_id IN (${closed})`, before(30));
+      const reservations = run("DELETE FROM reservations WHERE status IN ('Cancelled', 'Expired') AND updated_at < ?", before(30));
+      return { idempotencyKeys, movements, reservations, reservationItems };
+    });
   }
 
   /* ---------- notifications (back-in-stock alerts) ---------- */

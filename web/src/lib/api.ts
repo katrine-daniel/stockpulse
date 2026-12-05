@@ -46,8 +46,11 @@ interface Options {
   headers?: Record<string, string>;
   timeoutMs?: number;
   signal?: AbortSignal;
-  /** Retailer action: send the sign-in token, and end the session if the server rejects it (401). */
-  auth?: boolean;
+  /**
+   * true: retailer action: send the sign-in token, and end the session if the server rejects it (401).
+   * "optional": send the token if signed in (the server shows more detail), but never end the session.
+   */
+  auth?: boolean | "optional";
 }
 
 // Set by lib/auth.ts, which imports this module (kept as hooks to avoid an import cycle).
@@ -83,7 +86,7 @@ export async function api<T>(path: string, opts: Options = {}): Promise<T> {
   } catch {
     /* non-JSON body */
   }
-  if (res.status === 401 && opts.auth && authHooks?.header().Authorization) authHooks.rejected(json.error?.message ?? "Please sign in again.");
+  if (res.status === 401 && opts.auth === true && authHooks?.header().Authorization) authHooks.rejected(json.error?.message ?? "Please sign in again.");
   if (!res.ok) throw new ApiError(res.status, json.error?.code ?? "http_error", json.error?.message ?? `Request failed (${res.status}).`, json.error?.details);
   return json.data as T;
 }

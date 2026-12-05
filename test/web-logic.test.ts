@@ -187,7 +187,7 @@ test("simulator: same inputs give the same result", () => {
 });
 
 // ---------- API snapshot (first load and resync after a dropped live connection) ----------
-import { fromApiSnapshot } from "../web/src/lib/snapshot.ts";
+import { fromApiSnapshot, mergeOrder } from "../web/src/lib/snapshot.ts";
 
 test("snapshot: server values replace stale browser data, ids and locality are kept", () => {
   const order = { id: "ORD-1", pickupCode: "SP-1000", storeId: "s1", customer: "Riya", items: [{ productId: "p01", qty: 1, price: 48 }], status: "Reserved" as const, channel: "Pickup" as const, mine: true, createdAt: "2026-12-03T10:00:00Z", expiresAt: "2026-12-03T12:00:00Z" };
@@ -238,4 +238,16 @@ describe("retailer session", () => {
     assert.deepEqual(manageableStores(user, ids), ["s1"]);
     assert.deepEqual(manageableStores({ ...user, role: "admin", storeId: null }, ids), ids);
   });
+});
+
+test("reservation updates: the public view never replaces details this browser already has", () => {
+  const full = { id: "ORD-1", pickupCode: "SP-1234", storeId: "s1", customer: "Riya", items: [], status: "Reserved" as const, channel: "Pickup" as const, mine: true, createdAt: "2026-12-05T10:00:00Z", redacted: false };
+  const pub = { ...full, customer: "R***", pickupCode: "SP-****", mine: false, redacted: true, status: "Ready" as const };
+  const merged = mergeOrder(full, pub);
+  assert.equal(merged.customer, "Riya");
+  assert.equal(merged.pickupCode, "SP-1234");
+  assert.equal(merged.status, "Ready", "the new status still applies");
+  assert.equal(merged.mine, true);
+  assert.equal(mergeOrder(undefined, pub).customer, "R***", "a new order shows the public view");
+  assert.equal(mergeOrder(pub, full).customer, "Riya", "full details replace a public view");
 });
