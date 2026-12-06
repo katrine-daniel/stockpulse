@@ -19,7 +19,8 @@ function fresh() {
   db = openDb(":memory:");
   seed(db, START);
   seedDemoUsers(db, "test-demo-password", START);
-  app = buildApp(db, { now: () => clock, sweepMs: 0, holdMinutes: 120, corsOrigins: ["https://katrine-daniel.github.io"] });
+  // Rate limits off here (500-request race test); they have their own tests in security.test.ts.
+  app = buildApp(db, { now: () => clock, sweepMs: 0, holdMinutes: 120, corsOrigins: ["https://katrine-daniel.github.io"], rateLimit: false });
 }
 
 const qtyOf = (store: string, product: string) =>

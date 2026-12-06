@@ -20,13 +20,15 @@ All stores, products and stock are **sample demo data** (5 fictional Gurgaon sto
 | Status | When |
 |---|---|
 | 200 / 201 / 204 | OK / created / deleted |
-| 400 | Invalid input: `validation_error`, `invalid_json`, `missing_idempotency_key`, `missing_client_id`, `invalid_body`, `invalid_location`. Unknown body or query fields are rejected (`validation_error`), not silently ignored. |
+| 400 | Invalid input: `validation_error`, `invalid_json`, `missing_idempotency_key`, `missing_client_id`, `invalid_body`, `invalid_location`. Unknown body or query fields are rejected (`validation_error`), not silently ignored; routes without query parameters reject any. |
 | 401 | `unauthorized`: missing, invalid or expired sign-in token · `invalid_credentials`: wrong email or password |
 | 403 | `forbidden`: signed in, but the account doesn't manage that store |
 | 404 | `not_found`: unknown product, store, inventory row, reservation or route |
 | 409 | `insufficient_stock`, `version_conflict`, `not_cancellable`, `invalid_transition` |
+| 413 / 415 | `payload_too_large` (bodies over 32 KB) / `unsupported_media_type` (send JSON) |
 | 422 | `idempotency_key_reused`: same key, different request |
-| 500 / 503 | `internal_error` / `database_unavailable` |
+| 429 | `rate_limited`: too many requests from your IP; wait `Retry-After` seconds (also in `details.retryAfterSeconds`) |
+| 500 / 503 | `internal_error` (generic message plus `details.requestId`; never a stack trace or SQL) / `database_unavailable` |
 
 **Headers**
 
@@ -35,6 +37,26 @@ All stores, products and stock are **sample demo data** (5 fictional Gurgaon sto
 | `Idempotency-Key` | `POST /api/reservations` (required) | 8–100 letters, digits or `_ . : -`. Kept for 24 hours. Retrying with the same key returns the first answer (`Idempotent-Replayed: true`) instead of reserving twice. |
 | `X-Client-Id` | reservations, notifications | 8–64 letters, digits or dashes identifying a browser. Marks "my" reservations and owns alerts. Not authentication. |
 | `Authorization` | retailer actions | `Bearer <token>` from `POST /api/auth/login`. Required by `PATCH /api/inventory/:id` and `PATCH /api/reservations/:id`; accepted by `DELETE /api/reservations/:id`; on `GET /api/reservations` it unlocks customer details for the account's stores (an invalid token there just gives the public view). |
+
+**Response headers.** Every response carries `X-Request-Id` (a random id; a 500 returns the same id in `details.requestId`, and the server logs the full error under it) and these security headers: `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `X-Frame-Options: DENY`, `Content-Security-Policy: default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'` (the API only returns JSON), `Cross-Origin-Opener-Policy: same-origin`, and `Strict-Transport-Security` over HTTPS. Sign-in responses add `Cache-Control: no-store`.
+
+**Rate limits** (per client IP, in memory; configurable, see the README):
+
+| Route | Default limit |
+|---|---|
+| `POST /api/auth/login` | 10 per 10 minutes |
+| `POST /api/reservations` | 20 per minute |
+| `POST /api/notifications` | 20 per minute |
+| every other route | 300 per minute |
+| `GET /health` | not limited |
+
+Responses include `X-RateLimit-Limit`, `X-RateLimit-Remaining` and `X-RateLimit-Reset`. Over the limit:
+
+```json
+{ "error": { "code": "rate_limited", "message": "Too many requests. Please wait 52 seconds and try again.", "details": { "limit": 20, "retryAfterSeconds": 52 } } }
+```
+
+with status 429 and a `Retry-After` header.
 
 CORS allows the origins in `CORS_ORIGINS` (default: localhost:5173 and https://katrine-daniel.github.io).
 

@@ -14,10 +14,29 @@ export interface Config {
   tokenTtlMinutes: number;
   /** Password of the demo accounts (public demo credentials, not a secret). */
   demoPassword: string;
+  /** Requests per client IP: all routes per minute, reservation/alert writes per minute, logins per 10 minutes. 0 = off. */
+  rateLimit: { global: number; writes: number; login: number };
+  /** Fastify trustProxy: true behind a hosting proxy (Render), or a comma-separated list of proxy addresses. */
+  trustProxy: boolean | string;
 }
 
 function list(v: string | undefined, fallback: string[]) {
   return v ? v.split(",").map((s) => s.trim()).filter(Boolean) : fallback;
+}
+
+function count(env: NodeJS.ProcessEnv, name: string, fallback: number) {
+  const raw = env[name];
+  if (raw === undefined || raw.trim() === "") return fallback;
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n < 0 || n > 100_000) throw new Error(`${name} must be a whole number from 0 to 100000 (0 turns it off), got "${raw}"`);
+  return n;
+}
+
+function trustProxy(raw: string | undefined): boolean | string {
+  const v = raw?.trim() ?? "";
+  if (v === "" || v === "false") return false;
+  if (v === "true") return true;
+  return v; // proxy IPs or CIDR ranges, comma-separated
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
@@ -42,5 +61,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     authSecret,
     tokenTtlMinutes,
     demoPassword,
+    rateLimit: { global: count(env, "RATE_LIMIT_GLOBAL", 300), writes: count(env, "RATE_LIMIT_WRITES", 20), login: count(env, "RATE_LIMIT_LOGIN", 10) },
+    trustProxy: trustProxy(env.TRUST_PROXY),
   };
 }

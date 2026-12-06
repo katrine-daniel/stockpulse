@@ -71,6 +71,8 @@ No external API keys or paid services.
 
 **Privacy and data retention**: customer names and pickup codes are shown only to the shopper who reserved and to a retailer or admin of that store; everyone else (and the live stream) sees `R***` and `SP-****`, and browser ids are never returned. Unknown request fields are rejected and free text is checked and trimmed. A cleanup job removes idempotency keys after 24 hours, stock movements after 90 days and cancelled or expired reservations after 30 days.
 
+**API security**: per-IP rate limits (stricter on sign-in, reservations and alerts; `429 rate_limited` with `Retry-After`), security headers on every response (`nosniff`, no framing, a strict Content-Security-Policy, HSTS over HTTPS), request ids, and 500 responses that never include stack traces or SQL: the details are logged on the server under the request id the client receives.
+
 **Retailer dashboard**: total products, total inventory, low-stock items, pending reservations; sales and stock chart with weekly revenue; restock recommendations from sales speed; current stockouts with estimated missed sales; inventory table with inline editing, +20 restock and a per-product history panel; recent orders (mark ready, complete, cancel); top sellers, shelf health, value by category.
 
 **Stockout impact simulator**: pick a product and set stores, inventory, demand and units per shopper. The same crowd runs with stale counts and with live counts; it compares fulfilment, missed customers, lost sales, revenue lost and wasted trips. It's a what-if model in the browser (`web/src/lib/simulator.ts`) and doesn't change stock.
@@ -182,6 +184,10 @@ Migration 3 adds indexes for the cleanup job. Old data is removed automatically 
 | `AUTH_SECRET` | random per start | Signs sign-in tokens. At least 32 characters. Set it in production (Render generates one); without it, sign-ins end on every restart |
 | `TOKEN_TTL_MINUTES` | `120` | How long a sign-in lasts |
 | `DEMO_PASSWORD` | `stockpulse-demo` | Password of the public demo accounts (demo only, not a secret) |
+| `RATE_LIMIT_GLOBAL` | `300` | Requests per minute per IP, all routes except `/health`. `0` turns it off |
+| `RATE_LIMIT_WRITES` | `20` | `POST /api/reservations` and `POST /api/notifications`, each per minute per IP |
+| `RATE_LIMIT_LOGIN` | `10` | `POST /api/auth/login` per 10 minutes per IP |
+| `TRUST_PROXY` | `false` | `true` behind a hosting proxy (Render) so limits and logs use the real client IP; or a comma-separated list of proxy IPs/CIDRs. Leave `false` when clients connect directly, or they could fake their IP |
 | `LOG_LEVEL` | `info` | |
 
 **Web app** (Vite, built into the JavaScript, so never put secrets here; see [web/.env.example](web/.env.example))
@@ -214,7 +220,7 @@ If you later need several API instances or managed backups, move to PostgreSQL. 
 ## Testing
 
 ```bash
-npm test          # 72 tests
+npm test          # 91 tests
 npm run typecheck
 npm run build
 ```
@@ -241,6 +247,12 @@ npm run build
 - unknown fields, control characters, markup, over-long text, malformed idempotency keys, emails and client ids are rejected; text is trimmed
 - the background sweeper expires holds with no request and releases stock exactly once
 - cleanup removes only old keys, movements and closed reservations (no orphaned items), uses indexes and runs at start
+
+`test/security.test.ts` (19 tests) covers API security:
+- 429 `rate_limited` with `Retry-After` for sign-in, reservations, alerts and the global limit; other IPs (also behind a trusted proxy) keep their own budget; `/health` is never limited
+- security headers on 200, 400, 404, 429 and the live event stream; `no-store` on sign-in; HSTS only over HTTPS
+- unknown query parameters, oversized bodies and non-JSON bodies are rejected with clear codes
+- a real database failure returns a generic 500 with a request id, while the SQL error and stack are only in the server log
 
 `test/web-logic.test.ts` (23 tests) covers the shared logic, the simulator maths, the browser session helpers and how public reservation updates merge with known details.
 
@@ -275,6 +287,7 @@ render.yaml          Render Blueprint · .github/workflows: CI and Pages
 - **Shoppers have no accounts.** "My pickups" and alerts are tied to a random browser id (`X-Client-Id`), not a login. Retailer actions need a sign-in, but the demo accounts are public by design.
 - **Sign-in tokens can't be revoked early.** They are stateless and expire after `TOKEN_TTL_MINUTES`; signing out removes the token from the browser. Changing `AUTH_SECRET` ends every sign-in.
 - **Single instance.** SQLite on one disk suits one API instance. Scaling out would need PostgreSQL.
+- **Rate limits are kept in memory**, per instance; they reset when the server restarts. Several instances would need a shared store (e.g. Redis).
 - **Render free plan** has no persistent disk (data resets) and sleeps when idle; see [Deployment](#deployment).
 - **The map is a schematic** of the sample store coordinates, not a street map. Directions open Google Maps.
 - **The simulator** is a what-if model that runs in the browser; it doesn't use or change real stock.

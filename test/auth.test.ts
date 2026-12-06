@@ -39,7 +39,8 @@ before(() => {
   db = openDb(":memory:");
   seed(db, START);
   seedDemoUsers(db, PASSWORD, START);
-  app = buildApp(db, { now: () => clock, sweepMs: 0, auth: { secret: "a-test-secret-that-is-long-enough", ttlMinutes: 60 } });
+  // One app for the whole file signs in many times, so rate limits are off (see security.test.ts).
+  app = buildApp(db, { now: () => clock, sweepMs: 0, auth: { secret: "a-test-secret-that-is-long-enough", ttlMinutes: 60 }, rateLimit: false });
 });
 after(async () => {
   await app.close();

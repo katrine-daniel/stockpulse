@@ -27,6 +27,15 @@ services:
         value: https://katrine-daniel.github.io
       - key: HOLD_MINUTES
         value: "120"
+      # Render's proxy sits in front of the app: trust it so rate limits use the real client IP.
+      - key: TRUST_PROXY
+        value: "true"
+      - key: RATE_LIMIT_GLOBAL
+        value: "300"
+      - key: RATE_LIMIT_WRITES
+        value: "20"
+      - key: RATE_LIMIT_LOGIN
+        value: "10"
       - key: LOG_LEVEL
         value: info
       - key: SEED_ON_START

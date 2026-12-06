@@ -96,3 +96,34 @@ A commit can't contain its own hash, so each entry names its commit message, and
 - Manual browser check (API on port 3100, Vite on 5173): `curl` of the public list shows `"customer":"A***","pickupCode":"SP-****"`. Signed in as the store s1 demo retailer, another shopper's reservation shows "Meera Iyer"; a new reservation made with `curl` while signed in appeared live as "Kabir Singh" (fetched in full after the public event). Signing out reloads reservations. No console errors. Servers stopped afterwards.
 
 **Commit:** `feat: hide customer details from public reservation views and clean up old data`
+
+---
+
+## Day 4 – 2026-12-06
+
+**Previous commit:** `2d02963`
+
+**Task:** API security.
+
+**Why:** The API had no limit on how fast one client could call it, so the sign-in could be brute-forced and reservations or alerts could be spammed to tie up stock. Responses had no security headers, and the error handler was the last line of defence against leaking internals, so it needed a review and tests.
+
+**Changes:**
+- `@fastify/rate-limit` (the only new dependency): per-IP limits, in memory. Defaults: `POST /api/auth/login` 10 per 10 minutes, `POST /api/reservations` and `POST /api/notifications` 20 per minute each, every other route 300 per minute, `/health` never limited. Over the limit: 429 `rate_limited` in the usual error shape with `details.retryAfterSeconds`, plus `Retry-After` and `X-RateLimit-*` headers. Configurable with `RATE_LIMIT_GLOBAL`, `RATE_LIMIT_WRITES`, `RATE_LIMIT_LOGIN` (0 turns one off), validated at start.
+- `TRUST_PROXY` (default `false`; `true` in render.yaml) so limits and logs use the real client IP behind Render's proxy. Left off locally because a client could otherwise fake its IP with `X-Forwarded-For`.
+- Routes now live in a child scope registered after the rate limiter, which is what makes the per-route limits apply (the route code itself is unchanged, only indented).
+- Security headers on every response through an `onSend` hook: `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `X-Frame-Options: DENY`, a strict `Content-Security-Policy` (`default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`), `Cross-Origin-Opener-Policy: same-origin`, HSTS over HTTPS only, `Cache-Control: no-store` on sign-in. The SSE stream skips `onSend`, so it adds them itself.
+- Every request gets a random UUID (`X-Request-Id`). A 500 returns a generic message with `details.requestId`; the error, SQL and stack are logged server-side under that id and never sent to the client. Other 4xx errors not raised by Fastify itself get a generic message too. New codes `payload_too_large` (413) and `unsupported_media_type` (415). 30 s request timeout; 404 messages no longer echo very long paths.
+- Validation review: every route already had body/param schemas; routes without query parameters now reject any (`validation_error`), like the rest of the API.
+- No frontend change needed: the app already shows the server's error message, so a 429 reads "Too many requests. Please wait … and try again."
+
+**Files modified:**
+- `src/app.ts`, `src/config.ts`, `src/server.ts`, `package.json`, `package-lock.json`
+- `test/security.test.ts` (new), `test/api.test.ts` and `test/auth.test.ts` (rate limits off there: one app per file and a 500-request race test; limits are tested in security.test.ts)
+- `.env.example`, `render.yaml` (`TRUST_PROXY`, `RATE_LIMIT_*`), `docs/API.md`, `README.md`, `DEVELOPMENT_LOG.md`
+
+**Tests:**
+- `npm test`: 91/91 pass (23 API, 13 auth, 13 privacy, 19 security (new), 23 logic). Security tests: 429 with `Retry-After` for login, reservations, alerts and the global limit; another IP (directly or via a trusted proxy) keeps its own budget; `/health` never limited; limits can be turned off; headers on 200, 400, 404, 429 and the SSE stream; unique request ids; `no-store` on sign-in; HSTS only over HTTPS; unknown query parameters, 40 KB bodies and XML bodies rejected; a dropped table gives a generic 500 whose body contains no SQL, table name or stack while the log has the full error under the same request id; config validation.
+- `npm run typecheck`: clean. `npm run build`: passes (main bundle 401.2 kB, 120.8 kB gzip; unchanged).
+- Manual check (API on port 3100 with `RATE_LIMIT_LOGIN=2`): headers present on `/api/stores` and the CORS preflight for `PATCH` with `Authorization`; third wrong login → 429 with `Retry-After: 600`; `?debug=1` on `/api/stores/s1` → 400. Server stopped afterwards.
+
+**Commit:** `feat: rate limits, security headers and safe error responses`

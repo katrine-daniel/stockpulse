@@ -20,7 +20,7 @@ if (!authSecret) {
   console.warn("AUTH_SECRET is not set: using a random secret for this process. Sign-ins end when the server restarts. Set AUTH_SECRET in production.");
 }
 
-const app = buildApp(db, { logger: { level: config.logLevel }, corsOrigins: config.corsOrigins, holdMinutes: config.holdMinutes, auth: { secret: authSecret, ttlMinutes: config.tokenTtlMinutes } });
+const app = buildApp(db, { logger: { level: config.logLevel }, corsOrigins: config.corsOrigins, holdMinutes: config.holdMinutes, auth: { secret: authSecret, ttlMinutes: config.tokenTtlMinutes }, rateLimit: config.rateLimit, trustProxy: config.trustProxy });
 
 for (const signal of ["SIGINT", "SIGTERM"] as const) {
   process.once(signal, async () => {
