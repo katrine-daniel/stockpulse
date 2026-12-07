@@ -15,5 +15,8 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run typecheck
-      - run: npm test
+      - name: API and logic tests
+        run: npm run test:api
+      - name: Frontend tests
+        run: npm run test:web
       - run: npm run build

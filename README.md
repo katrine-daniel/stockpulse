@@ -51,7 +51,7 @@ flowchart LR
 | Frontend | React 19, TypeScript, Tailwind CSS 4, Vite, Lucide icons, hand-built SVG charts |
 | Backend | Node.js 24, Fastify 5 (JSON-schema validation), `@fastify/cors`, Server-Sent Events |
 | Database | SQLite via Node's built-in `node:sqlite`, WAL mode, numbered migrations |
-| Tests | `node:test`: 23 API, 13 auth, 13 privacy and 23 logic tests |
+| Tests | `node:test` for the API (23 API, 13 auth, 13 privacy, 19 security, 3 end-to-end flows) and logic (23); Vitest + Testing Library + jsdom for the React app (23) |
 | Hosting | GitHub Pages (frontend, GitHub Actions), Render (API, `render.yaml`) |
 
 No external API keys or paid services.
@@ -111,7 +111,8 @@ Other commands:
 | `npm start` | Production API server |
 | `npm run build` / `npm run preview` | Build / preview the web app (`dist/`) |
 | `npm run typecheck` | TypeScript for the web app and the server |
-| `npm test` | All tests |
+| `npm test` | All tests (API, logic and frontend) |
+| `npm run test:api` / `npm run test:web` | API and logic tests (`node:test`) / frontend tests (Vitest) |
 
 ## API
 
@@ -220,7 +221,7 @@ If you later need several API instances or managed backups, move to PostgreSQL. 
 ## Testing
 
 ```bash
-npm test          # 91 tests
+npm test          # 117 tests: npm run test:api (94) + npm run test:web (23)
 npm run typecheck
 npm run build
 ```
@@ -254,9 +255,21 @@ npm run build
 - unknown query parameters, oversized bodies and non-JSON bodies are rejected with clear codes
 - a real database failure returns a generic 500 with a request id, while the SQL error and stack are only in the server log
 
+`test/flows.test.ts` (3 tests) runs the critical journeys end to end through the real routes:
+- retailer signs in → restocks (a shopper gets 401, another store's retailer 403) → the shopper sees the stock and search offers it → reserves → another shopper sees only the public view → the owner cancels → stock restored exactly once, and the movement log shows restock, reservation, release
+- a back-in-stock alert fires on restock: received live on the real Server-Sent Events stream by the subscriber only, listed as notified after a reload, and not fired twice
+- a pickup goes Reserved → Ready → Completed by the store's retailer (another store gets 403) and can't be cancelled afterwards
+
+Frontend tests (`web/src/test/`, Vitest + Testing Library + jsdom, 23 tests) render the real app. Tests in "Live API" mode use a small fake API installed as `fetch` (`fakeApi.ts`), so no server is needed:
+- `search.test.tsx`: results, suggestions (popular, products, categories, keyboard), the empty state with "Clear filters", the in-stock filter
+- `reserve.test.tsx` (offline demo): reserve and cancel, stock goes down, out-of-stock products can't be reserved, quantity limits (1 to 5, capped by stock)
+- `reserve-api.test.tsx`: one POST with an `Idempotency-Key`, the server's pickup code, sold-out and partial-stock answers
+- `retailer.test.tsx`: demo accounts labelled demo only, sign-in success (token in sessionStorage and sent with requests), wrong password, store-scoped picker, admin scope, sign-out, a 401 on an action signs out
+- `offline-fallback.test.tsx`: an unreachable API shows the offline banner and Retry reconnects; the offline retailer page needs no sign-in; "Use the offline demo instead" while the server wakes up
+
 `test/web-logic.test.ts` (23 tests) covers the shared logic, the simulator maths, the browser session helpers and how public reservation updates merge with known details.
 
-CI ([ci.yml](.github/workflows/ci.yml)) runs typecheck, tests and build on every push.
+CI ([ci.yml](.github/workflows/ci.yml)) runs typecheck, the API tests, the frontend tests and the build on every push and pull request.
 
 ## Project structure
 
@@ -276,7 +289,8 @@ web/src/             React app
   lib/api.ts         API client · lib/useRemote.ts search and analytics hooks
   lib/auth.ts        retailer sign-in session (sessionStorage) · lib/session.ts helpers
   pages/             Shop, Stores, ProductDetail, Pickups, Retailer, Simulator, How it works
-test/                API, auth, privacy and logic tests
+  test/              frontend tests (Vitest) and the fake API they use
+test/                API, auth, privacy, security, flow and logic tests (node:test)
 docs/                API reference, screenshots
 render.yaml          Render Blueprint · .github/workflows: CI and Pages
 ```

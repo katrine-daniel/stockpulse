@@ -127,3 +127,33 @@ A commit can't contain its own hash, so each entry names its commit message, and
 - Manual check (API on port 3100 with `RATE_LIMIT_LOGIN=2`): headers present on `/api/stores` and the CORS preflight for `PATCH` with `Authorization`; third wrong login → 429 with `Retry-After: 600`; `?debug=1` on `/api/stores/s1` → 400. Server stopped afterwards.
 
 **Commit:** `feat: rate limits, security headers and safe error responses`
+
+---
+
+## Day 5 – 2026-12-07
+
+**Previous commit:** `2d7e177`
+
+**Task:** Frontend + API integration tests.
+
+**Why:** The API and the shared logic were well tested, but nothing checked the React app itself: a broken search box, reserve dialog or sign-in card would only be found by hand. The API tests also checked each rule on its own, not the full journeys the app depends on.
+
+**Changes:**
+- Dev dependencies: `vitest`, `@testing-library/react`, `@testing-library/user-event`, `jsdom`, plus `@testing-library/dom` (the required peer of the React library). `vitest.config.ts` runs `web/src/**/*.test.tsx` in jsdom with an empty `VITE_API_URL`, so the app starts in offline-demo mode by default.
+- `web/src/test/setup.ts`: clean storage and hash before each test, a silent `EventSource` (jsdom has none). `render.tsx`: renders the app or one component inside the same providers as `main.tsx`. `fakeApi.ts`: an in-memory stand-in for the API installed as `fetch`, built from the shared sample data, with the same `{ data }` / `{ error }` shapes and per-test overrides. Files that test "Live API" mode set `VITE_API_URL` with `vi.hoisted` + `vi.stubEnv` before the app loads.
+- Frontend tests (23): search results, suggestions (popular, products, categories, keyboard) and the empty state; the reserve dialog offline (success, cancel, stock goes down, out of stock, quantity limits) and against the API (one POST with an Idempotency-Key, sold-out and partial-stock answers); retailer sign-in (demo accounts labelled demo only, success, wrong password, store-scoped vs admin picker, sign-out, 401 on an action signs out); the offline-demo fallback (banner, Retry, no sign-in offline, "Use the offline demo instead" while the server wakes).
+- `test/flows.test.ts` (3 API integration tests): login → restock (401/403 checks) → shopper sees stock and search offers it → reserve → public view for others → cancel → stock restored once, with the movement log checked; a back-in-stock alert received on the real SSE stream by the subscriber only, listed after reload, not fired twice; a pickup from Reserved to Completed by the right store.
+- Scripts: `npm run test:api` (node:test), `npm run test:web` (Vitest), `npm test` runs both. CI runs them as two named steps.
+- No app code changed: every test passed against the existing components.
+
+**Files modified:**
+- `package.json`, `package-lock.json`, `vitest.config.ts` (new), `.github/workflows/ci.yml`
+- `web/src/test/` (new): `setup.ts`, `render.tsx`, `fakeApi.ts`, `search.test.tsx`, `reserve.test.tsx`, `reserve-api.test.tsx`, `retailer.test.tsx`, `offline-fallback.test.tsx`
+- `test/flows.test.ts` (new)
+- `README.md`, `DEVELOPMENT_LOG.md`
+
+**Tests:**
+- `npm test`: 117/117 pass. `test:api` 94 (23 API, 13 auth, 13 privacy, 19 security, 3 flows (new), 23 logic); `test:web` 23 (new) in 5 files, no warnings.
+- `npm run typecheck`: clean (the test files are type-checked with the web app). `npm run build`: passes (main bundle 401.2 kB, 120.8 kB gzip; unchanged, tests are not bundled).
+
+**Commit:** `test: frontend tests with Vitest and end-to-end API flow tests`
