@@ -29,8 +29,9 @@ describe("offline-demo fallback", () => {
     installUnreachableApi();
     renderApp("#/retailer");
     await screen.findByText(/isn't reachable right now/);
+    // The Retailer page is loaded on demand, so wait for it before checking there's no sign-in card.
+    expect(await screen.findByRole("heading", { level: 1, name: "Inventory" })).toBeTruthy();
     expect(screen.queryByRole("heading", { name: "Sign in to manage stock" })).toBeNull();
-    expect(screen.getByRole("heading", { level: 1, name: "Inventory" })).toBeTruthy();
   });
 
   test("while a sleeping server wakes up, the shopper can switch to the offline demo", { timeout: 15_000 }, async () => {

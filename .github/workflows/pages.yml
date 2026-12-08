@@ -3,10 +3,15 @@ name: Deploy web app to GitHub Pages
 # Builds web/ and publishes it at https://katrine-daniel.github.io/stockpulse/
 # The API address comes from the repository variable VITE_API_URL
 # (Settings → Secrets and variables → Actions → Variables). If it's empty, the site runs the
-# offline demo with local sample data.
+# offline demo with local sample data (see "Environments" in the README).
+#
+# It deploys only after the CI workflow (lint, type-check, tests, build) has passed for a push to
+# main, so a broken commit never reaches the live site. It can also be started by hand.
 
 on:
-  push:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
     branches: [main]
   workflow_dispatch:
 
@@ -21,9 +26,13 @@ concurrency:
 
 jobs:
   build:
+    if: github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          # The exact commit CI tested (for a manual run: the selected branch).
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -31,6 +40,7 @@ jobs:
       - run: npm ci
       - run: npm run build
         env:
+          NODE_ENV: production
           VITE_API_URL: ${{ vars.VITE_API_URL }}
           VITE_BASE: /stockpulse/
       # Unknown paths fall back to the app instead of GitHub's 404 page.

@@ -48,10 +48,11 @@ flowchart LR
 
 | Layer | |
 |---|---|
-| Frontend | React 19, TypeScript, Tailwind CSS 4, Vite, Lucide icons, hand-built SVG charts |
+| Frontend | React 19, TypeScript, Tailwind CSS 4, Vite, Lucide icons, hand-built SVG charts; less-visited pages are code-split and loaded on demand |
 | Backend | Node.js 24, Fastify 5 (JSON-schema validation), `@fastify/cors`, Server-Sent Events |
 | Database | SQLite via Node's built-in `node:sqlite`, WAL mode, numbered migrations |
-| Tests | `node:test` for the API (23 API, 13 auth, 13 privacy, 19 security, 3 end-to-end flows) and logic (23); Vitest + Testing Library + jsdom for the React app (23) |
+| Tests | `node:test` for the API (23 API, 13 auth, 13 privacy, 19 security, 3 end-to-end flows, 7 configuration) and logic (23); Vitest + Testing Library + jsdom for the React app (29) |
+| Quality | ESLint (flat config, typescript-eslint, React hooks rules), strict TypeScript; CI fails on any lint, type or test error |
 | Hosting | GitHub Pages (frontend, GitHub Actions), Render (API, `render.yaml`) |
 
 No external API keys or paid services.
@@ -111,6 +112,7 @@ Other commands:
 | `npm start` | Production API server |
 | `npm run build` / `npm run preview` | Build / preview the web app (`dist/`) |
 | `npm run typecheck` | TypeScript for the web app and the server |
+| `npm run lint` | ESLint for everything (fails on any warning) |
 | `npm test` | All tests (API, logic and frontend) |
 | `npm run test:api` / `npm run test:web` | API and logic tests (`node:test`) / frontend tests (Vitest) |
 
@@ -189,19 +191,23 @@ Migration 3 adds indexes for the cleanup job. Old data is removed automatically 
 | `RATE_LIMIT_WRITES` | `20` | `POST /api/reservations` and `POST /api/notifications`, each per minute per IP |
 | `RATE_LIMIT_LOGIN` | `10` | `POST /api/auth/login` per 10 minutes per IP |
 | `TRUST_PROXY` | `false` | `true` behind a hosting proxy (Render) so limits and logs use the real client IP; or a comma-separated list of proxy IPs/CIDRs. Leave `false` when clients connect directly, or they could fake their IP |
-| `LOG_LEVEL` | `info` | |
+| `LOG_LEVEL` | `info` | `fatal`, `error`, `warn`, `info`, `debug`, `trace` or `silent` |
+
+The server checks every value at start-up. An invalid one (a port that isn't a number, a CORS entry with a path, `SEED_ON_START=yes` …) stops it at once with `Invalid configuration: <what is wrong>`, so a bad deploy fails fast instead of running with a surprising setting.
 
 **Web app** (Vite, built into the JavaScript, so never put secrets here; see [web/.env.example](web/.env.example))
 
-| Variable | |
-|---|---|
-| `VITE_API_URL` | API base URL. `web/.env.development` sets `http://localhost:3000`. Empty → offline demo. |
-| `VITE_BASE` | Build base path, default `/stockpulse/` for GitHub Pages |
+| Variable | Development (`npm run dev`) | Production build (`npm run build`, GitHub Pages) |
+|---|---|---|
+| `VITE_API_URL` | `http://localhost:3000` from `web/.env.development` (override it, e.g. `http://localhost:3100`) | The deployed API, **https only**, e.g. `https://stockpulse-api.onrender.com`; from the GitHub repository variable `VITE_API_URL`. Empty → offline demo |
+| `VITE_BASE` | `/` | `/stockpulse/` (default); `/` to host at a domain root. Must start and end with `/` |
+
+Both are checked when Vite starts ([scripts/web-env.ts](scripts/web-env.ts)): a production build fails on a malformed URL, an `http://` URL (browsers block it from an https page; only `localhost` is allowed, to preview a local API) or a bad base path, so CI catches a wrong repository variable before it reaches the live site.
 
 ## Deployment
 
 ### Frontend: GitHub Pages
-Every push to `main` runs [.github/workflows/pages.yml](.github/workflows/pages.yml): it builds with base path `/stockpulse/`, copies `index.html` to `404.html`, and publishes to https://katrine-daniel.github.io/stockpulse/. Routing uses `#/` URLs, so deep links work on Pages.
+After every push to `main` **passes CI**, [.github/workflows/pages.yml](.github/workflows/pages.yml) deploys that exact commit (a failing commit is never deployed; it can also be run by hand from the Actions tab): it builds with base path `/stockpulse/`, copies `index.html` to `404.html`, and publishes to https://katrine-daniel.github.io/stockpulse/. Routing uses `#/` URLs, so deep links work on Pages.
 
 One-time setup:
 1. **Settings → Pages → Source: GitHub Actions** (already done for this repo).
@@ -221,7 +227,8 @@ If you later need several API instances or managed backups, move to PostgreSQL. 
 ## Testing
 
 ```bash
-npm test          # 117 tests: npm run test:api (94) + npm run test:web (23)
+npm test          # 130 tests: npm run test:api (101) + npm run test:web (29)
+npm run lint
 npm run typecheck
 npm run build
 ```
@@ -255,21 +262,26 @@ npm run build
 - unknown query parameters, oversized bodies and non-JSON bodies are rejected with clear codes
 - a real database failure returns a generic 500 with a request id, while the SQL error and stack are only in the server log
 
+`test/config.test.ts` (7 tests): sensible defaults; every invalid server variable throws a message naming it; the server exits with a readable message and no stack trace; the web build accepts an empty or https `VITE_API_URL` and rejects http (outside localhost), malformed URLs and bad base paths.
+
 `test/flows.test.ts` (3 tests) runs the critical journeys end to end through the real routes:
 - retailer signs in → restocks (a shopper gets 401, another store's retailer 403) → the shopper sees the stock and search offers it → reserves → another shopper sees only the public view → the owner cancels → stock restored exactly once, and the movement log shows restock, reservation, release
 - a back-in-stock alert fires on restock: received live on the real Server-Sent Events stream by the subscriber only, listed as notified after a reload, and not fired twice
 - a pickup goes Reserved → Ready → Completed by the store's retailer (another store gets 403) and can't be cancelled afterwards
 
-Frontend tests (`web/src/test/`, Vitest + Testing Library + jsdom, 23 tests) render the real app. Tests in "Live API" mode use a small fake API installed as `fetch` (`fakeApi.ts`), so no server is needed:
+Frontend tests (`web/src/test/`, Vitest + Testing Library + jsdom, 29 tests) render the real app. Tests in "Live API" mode use a small fake API installed as `fetch` (`fakeApi.ts`), so no server is needed:
 - `search.test.tsx`: results, suggestions (popular, products, categories, keyboard), the empty state with "Clear filters", the in-stock filter
 - `reserve.test.tsx` (offline demo): reserve and cancel, stock goes down, out-of-stock products can't be reserved, quantity limits (1 to 5, capped by stock)
 - `reserve-api.test.tsx`: one POST with an `Idempotency-Key`, the server's pickup code, sold-out and partial-stock answers
 - `retailer.test.tsx`: demo accounts labelled demo only, sign-in success (token in sessionStorage and sent with requests), wrong password, store-scoped picker, admin scope, sign-out, a 401 on an action signs out
+- `lazy-pages.test.tsx`: the Retailer, Simulator, Stores and How-it-works pages show a loading skeleton, then render; the shop needs none
 - `offline-fallback.test.tsx`: an unreachable API shows the offline banner and Retry reconnects; the offline retailer page needs no sign-in; "Use the offline demo instead" while the server wakes up
 
 `test/web-logic.test.ts` (23 tests) covers the shared logic, the simulator maths, the browser session helpers and how public reservation updates merge with known details.
 
-CI ([ci.yml](.github/workflows/ci.yml)) runs typecheck, the API tests, the frontend tests and the build on every push and pull request.
+CI ([ci.yml](.github/workflows/ci.yml)) runs lint, typecheck, the API tests, the frontend tests and a production build (with the same `VITE_API_URL` and base path as GitHub Pages) on every push and pull request, and lists the bundle sizes in the run summary. Any failure fails the run and blocks the Pages deploy.
+
+TypeScript 7 (the native compiler) does the type-checking. It has no JavaScript API yet, so the `typescript` package slot holds Microsoft's TypeScript 6 API (`@typescript/typescript6`) for typescript-eslint, and `npm run typecheck` calls TypeScript 7 (`typescript-native`) directly.
 
 ## Project structure
 
@@ -281,7 +293,7 @@ src/                 Fastify API
   services.ts        database reads/writes and business rules
   db.ts              connection + migrations
   seed.ts            sample data (npm run db:seed)
-  config.ts          environment variables
+  config.ts          environment variables (validated at start)
 web/src/             React app
   data/              shared sample catalogue: stores, products, seed generator
   state/logic.ts     shared business rules (used by API and offline demo)
@@ -291,6 +303,7 @@ web/src/             React app
   pages/             Shop, Stores, ProductDetail, Pickups, Retailer, Simulator, How it works
   test/              frontend tests (Vitest) and the fake API they use
 test/                API, auth, privacy, security, flow and logic tests (node:test)
+scripts/             dev runner (npm run dev), build-time web env check
 docs/                API reference, screenshots
 render.yaml          Render Blueprint · .github/workflows: CI and Pages
 ```

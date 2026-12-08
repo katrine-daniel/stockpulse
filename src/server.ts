@@ -1,11 +1,18 @@
-import { loadConfig } from "./config.ts";
+import { loadConfig, type Config } from "./config.ts";
 import { openDb } from "./db.ts";
 import { seedIfEmpty } from "./seed.ts";
 import { buildApp } from "./app.ts";
 import { seedDemoUsers } from "./auth.ts";
 import { randomBytes } from "node:crypto";
 
-const config = loadConfig();
+let config: Config;
+try {
+  config = loadConfig();
+} catch (e) {
+  // Fail fast with a readable message (no stack trace) when an environment variable is invalid.
+  console.error(`Invalid configuration: ${e instanceof Error ? e.message : String(e)}`);
+  process.exit(1);
+}
 const db = openDb(config.dbPath);
 if (config.seedOnStart) {
   const seeded = seedIfEmpty(db);

@@ -1,5 +1,8 @@
 name: CI
 
+# Every push and pull request: lint, type-check, run all tests and make a production build.
+# Any failure fails the run. The Pages deploy (pages.yml) only runs after this passes on main.
+
 on:
   push:
   pull_request:
@@ -14,9 +17,20 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
-      - run: npm run typecheck
+      - name: Lint
+        run: npm run lint
+      - name: Type-check
+        run: npm run typecheck
       - name: API and logic tests
         run: npm run test:api
       - name: Frontend tests
         run: npm run test:web
-      - run: npm run build
+      # Same settings as the GitHub Pages build, so an invalid VITE_API_URL fails here first.
+      - name: Production build
+        run: npm run build
+        env:
+          NODE_ENV: production
+          VITE_API_URL: ${{ vars.VITE_API_URL }}
+          VITE_BASE: /stockpulse/
+      - name: Bundle size
+        run: ls -l dist/assets | awk '{ print $5, $9 }' | sort -n | tee -a "$GITHUB_STEP_SUMMARY"

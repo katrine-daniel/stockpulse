@@ -222,7 +222,9 @@ export function DemoProvider({ children }: { children: ReactNode }) {
       es?.close();
       setLive(false);
     };
-    // `attempt` re-runs the connection when the user presses Retry.
+    // Connect once per `attempt` (the Retry button). The callbacks it uses read `latest`, so they are
+    // never stale, and a change of `mode` must not reconnect.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [attempt]);
 
   // Offline only: keep the local copy and release expired local holds.

@@ -16,10 +16,11 @@
     "db:seed": "node --env-file-if-exists=.env src/seed.ts",
     "build": "vite build",
     "preview": "vite preview",
-    "typecheck": "tsc --noEmit -p web && tsc -p tsconfig.server.json",
+    "typecheck": "node node_modules/typescript-native/bin/tsc --noEmit -p web && node node_modules/typescript-native/bin/tsc -p tsconfig.server.json",
     "test": "npm run test:api && npm run test:web",
     "test:api": "node --test \"test/**/*.test.ts\"",
-    "test:web": "vitest run"
+    "test:web": "vitest run",
+    "lint": "eslint . --max-warnings 0"
   },
   "dependencies": {
     "@fastify/cors": "^11.4.3",
@@ -30,6 +31,7 @@
     "react-dom": "^19.3.1"
   },
   "devDependencies": {
+    "@eslint/js": "^10.0.1",
     "@tailwindcss/vite": "^4.3.5",
     "@testing-library/dom": "^10.4.2",
     "@testing-library/react": "^16.3.3",
@@ -38,9 +40,13 @@
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.3.0",
+    "eslint": "^10.16.0",
+    "eslint-plugin-react-hooks": "^7.1.1",
     "jsdom": "^31.0.1",
     "tailwindcss": "^4.3.5",
-    "typescript": "^7.0.2",
+    "typescript": "npm:@typescript/typescript6@^6.0.2",
+    "typescript-eslint": "^8.75.0",
+    "typescript-native": "npm:typescript@^7.0.2",
     "vite": "^8.4.0",
     "vitest": "^5.1.2"
   }

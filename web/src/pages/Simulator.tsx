@@ -134,7 +134,7 @@ export function Simulator() {
 
   const product = productById(productId)!;
   const params: SimParams = { ...inputs, price: product.price };
-  const sim = useMemo(() => simulate(params, AREAS), [inputs.stores, inputs.stock, inputs.customers, inputs.demand, product.price]);
+  const sim = useMemo(() => simulate({ ...inputs, price: product.price }, AREAS), [inputs, product.price]);
   const n = inputs.customers;
   const done = t >= n;
   const shown = t === 0 ? n : t; // before running, preview the full result

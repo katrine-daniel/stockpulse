@@ -157,3 +157,38 @@ A commit can't contain its own hash, so each entry names its commit message, and
 - `npm run typecheck`: clean (the test files are type-checked with the web app). `npm run build`: passes (main bundle 401.2 kB, 120.8 kB gzip; unchanged, tests are not bundled).
 
 **Commit:** `test: frontend tests with Vitest and end-to-end API flow tests`
+
+---
+
+## Day 6 – 2026-12-08
+
+**Previous commit:** `8fda113`
+
+**Task:** CI/CD and performance.
+
+**Why:** Nothing checked code style or common React mistakes, the live site deployed on every push even if the tests failed, every visitor downloaded the retailer dashboard and simulator just to search for milk, and a wrong `VITE_API_URL` or server variable was only found after deploying.
+
+**Changes:**
+- ESLint 10 with a flat config (`eslint.config.js`): `@eslint/js` + typescript-eslint recommended for all TypeScript, the React hooks rules (`rules-of-hooks`, `exhaustive-deps`) for the web app, `eqeqeq`, and `no-console` in the browser code only. `npm run lint` fails on any warning. The plugin's React Compiler rules (purity, refs, set-state-in-effect) are left off: the app doesn't use the compiler and those patterns work.
+- TypeScript 7 has no JavaScript API, and typescript-eslint needs one (it supports up to 6.0). The `typescript` package slot now holds Microsoft's official `@typescript/typescript6` (the TS 6 API) for typescript-eslint, TypeScript 7 stays as `typescript-native`, and `npm run typecheck` calls it directly (`.bin/tsc` now points at TS 6, so it isn't used).
+- Lint findings, all hooks dependency lists: the retailer stock table now depends on `qty` and `data.updatedAt` instead of only `data.inventory` (so the "updated" time can't go stale), and computes its store list from `scope` inside the memo; the simulator memo depends on `inputs` instead of four of its fields. Four intentional lists (keyed by id or by `ids.join()`, or the connect-once effect) are kept with a comment saying why. No other code changed.
+- Lazy loading: the Retailer, Simulator, Stores and How-it-works pages are loaded with `React.lazy` + `Suspense`, with a skeleton placeholder. The shop, product and pickups pages stay in the main bundle. One test now waits for the lazily loaded Retailer page.
+- Main bundle: **401.2 kB (120.8 kB gzip) before → 330.5 kB (103.6 kB gzip) after** (−18 % / −14 % gzip). New chunks: Retailer 37.7 kB, Simulator 16.7 kB, Stores 11.1 kB, Home 9.2 kB.
+- Web build configuration: `scripts/web-env.ts`, called from `vite.config.ts`, checks `VITE_API_URL` (empty, or an http(s) base URL without query or credentials; https required in production builds, except localhost) and `VITE_BASE` (must start and end with `/`). A bad value fails the build.
+- Server configuration fails fast: `LOG_LEVEL` must be a known level, `SEED_ON_START` must be `true`/`false` (it used to treat anything else as true), `HOST` and `DB_PATH` can't be empty, and each `CORS_ORIGINS` entry must be a bare http(s) origin (a path or trailing slash would never match a browser's `Origin`). `src/server.ts` prints `Invalid configuration: …` and exits with code 1, no stack trace.
+- CI: lint, type-check, API tests, frontend tests, then a production build with the same `VITE_API_URL` repository variable and base path as Pages, and bundle sizes in the run summary. Pages now deploys only after CI passes for a push to main (`workflow_run`), checking out the exact commit CI tested; manual runs still work.
+
+**Files modified:**
+- `eslint.config.js` (new), `package.json`, `package-lock.json`
+- `web/src/App.tsx`, `web/src/pages/Retailer.tsx`, `web/src/pages/Simulator.tsx`, `web/src/lib/useRemote.ts`, `web/src/state/DemoStore.tsx`
+- `vite.config.ts`, `scripts/web-env.ts` (new), `src/config.ts`, `src/server.ts`
+- `.github/workflows/ci.yml`, `.github/workflows/pages.yml`
+- `test/config.test.ts` (new), `web/src/test/lazy-pages.test.tsx` (new), `web/src/test/offline-fallback.test.tsx`
+- `.env.example`, `web/.env.example`, `README.md`, `DEVELOPMENT_LOG.md`
+
+**Tests:**
+- `npm test`: 130/130 pass. `test:api` 101 (23 API, 13 auth, 13 privacy, 19 security, 3 flows, 7 configuration (new), 23 logic); `test:web` 29 in 6 files (6 new: each lazy page renders after its skeleton, the shop needs none).
+- `npm run lint`: clean (0 errors, 0 warnings). `npm run typecheck`: clean (TypeScript 7). `npm run build`: passes; an http `VITE_API_URL` and a base path without slashes fail the build as intended, https and localhost URLs pass.
+- Manual check (API on port 3100, Vite dev with `VITE_API_URL=http://localhost:3100`): "Live API" mode, the Simulator and Retailer pages load on demand, demo admin sign-in shows the dashboard, no console errors. Servers stopped afterwards.
+
+**Commit:** `ci: lint, production build checks, CI-gated deploys and lazy-loaded pages`

@@ -1,4 +1,8 @@
-/** Server settings, all from environment variables with local-friendly defaults. See .env.example. */
+/**
+ * Server settings, all from environment variables with local-friendly defaults. See .env.example.
+ * Invalid values throw at start-up with a message naming the variable, so a bad deploy fails fast
+ * instead of running with a surprising setting.
+ */
 export interface Config {
   port: number;
   host: string;
@@ -32,6 +36,38 @@ function count(env: NodeJS.ProcessEnv, name: string, fallback: number) {
   return n;
 }
 
+const LOG_LEVELS = ["fatal", "error", "warn", "info", "debug", "trace", "silent"];
+
+/** CORS entries must be bare origins (scheme + host + optional port), exactly as browsers send them. */
+function origins(raw: string | undefined, fallback: string[]) {
+  const out = list(raw, fallback);
+  for (const o of out) {
+    let url: URL | null = null;
+    try {
+      url = new URL(o);
+    } catch { /* reported below */ }
+    if (!url || !["http:", "https:"].includes(url.protocol) || url.origin !== o) {
+      throw new Error(`CORS_ORIGINS entries must be origins like https://example.com (no path or trailing slash), got "${o}"`);
+    }
+  }
+  return out;
+}
+
+function flag(env: NodeJS.ProcessEnv, name: string, fallback: boolean) {
+  const v = env[name]?.trim().toLowerCase() ?? "";
+  if (v === "") return fallback;
+  if (v === "true") return true;
+  if (v === "false") return false;
+  throw new Error(`${name} must be "true" or "false", got "${env[name]}"`);
+}
+
+function nonEmpty(env: NodeJS.ProcessEnv, name: string, fallback: string) {
+  const v = env[name];
+  if (v === undefined) return fallback;
+  if (v.trim() === "") throw new Error(`${name} must not be empty (remove it to use the default "${fallback}")`);
+  return v.trim();
+}
+
 function trustProxy(raw: string | undefined): boolean | string {
   const v = raw?.trim() ?? "";
   if (v === "" || v === "false") return false;
@@ -40,7 +76,7 @@ function trustProxy(raw: string | undefined): boolean | string {
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
-  const port = Number(env.PORT ?? 3000);
+  const port = Number(env.PORT?.trim() || 3000);
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error(`PORT must be a port number, got "${env.PORT}"`);
   const holdMinutes = Number(env.HOLD_MINUTES ?? 120);
   if (!Number.isFinite(holdMinutes) || holdMinutes < 1) throw new Error(`HOLD_MINUTES must be a positive number, got "${env.HOLD_MINUTES}"`);
@@ -50,14 +86,16 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   if (authSecret && authSecret.length < 32) throw new Error("AUTH_SECRET must be at least 32 characters (e.g. openssl rand -hex 32).");
   const demoPassword = env.DEMO_PASSWORD ?? "stockpulse-demo";
   if (demoPassword.length < 8) throw new Error("DEMO_PASSWORD must be at least 8 characters.");
+  const logLevel = env.LOG_LEVEL?.trim() || "info";
+  if (!LOG_LEVELS.includes(logLevel)) throw new Error(`LOG_LEVEL must be one of ${LOG_LEVELS.join(", ")}, got "${env.LOG_LEVEL}"`);
   return {
     port,
-    host: env.HOST ?? "0.0.0.0",
-    dbPath: env.DB_PATH ?? "data/stockpulse.db",
-    corsOrigins: list(env.CORS_ORIGINS, ["http://localhost:5173", "http://127.0.0.1:5173", "https://katrine-daniel.github.io"]),
+    host: nonEmpty(env, "HOST", "0.0.0.0"),
+    dbPath: nonEmpty(env, "DB_PATH", "data/stockpulse.db"),
+    corsOrigins: origins(env.CORS_ORIGINS, ["http://localhost:5173", "http://127.0.0.1:5173", "https://katrine-daniel.github.io"]),
     holdMinutes,
-    logLevel: env.LOG_LEVEL ?? "info",
-    seedOnStart: env.SEED_ON_START !== "false",
+    logLevel,
+    seedOnStart: flag(env, "SEED_ON_START", true),
     authSecret,
     tokenTtlMinutes,
     demoPassword,

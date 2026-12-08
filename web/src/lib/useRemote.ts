@@ -58,7 +58,9 @@ export function useProductSearch(q: { query: string; category: CategoryId | "all
       clearTimeout(t);
       ctrl.abort();
     };
-    // Offline results also depend on stock, so re-run when it changes.
+    // Offline results also depend on stock, so re-run when it changes. The locality is keyed by id and
+    // `data` only by its inventory, so other changes (alerts, orders) don't re-run the search.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mode, query, q.category, q.inStock, q.sort, q.limit, q.enabled, locality.id, attempt, mode === "offline" ? data.inventory : null]);
 
   return { ...state, retry: () => setAttempt((n) => n + 1) };

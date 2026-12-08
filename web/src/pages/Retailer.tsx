@@ -72,6 +72,8 @@ const ORDER_TONE = { Reserved: "brand", Ready: "green", Completed: "neutral", Ca
 function ProductHistory({ product, storeIds, onClose }: { product: Product; storeIds: string[]; onClose: () => void }) {
   const { data } = useDemo();
   const now = Date.now();
+  // Keyed by the store list's contents (a new array each render) and not by `now`, which changes every render.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   const h = useMemo(() => stockHistory(data, product.id, storeIds, now), [data, product.id, storeIds.join()]);
   const perDay = storeIds.reduce((n, s) => n + dailySales(data, s, product.id, now), 0);
   const onHand = h.points.at(-1)?.level ?? 0;
@@ -220,6 +222,8 @@ function Dashboard({ user }: { user: SessionUser | null }) {
   const [scope, setScope] = useState<Scope>(allowedIds[0] ?? "s1");
   useEffect(() => {
     if (scope === "all" ? !canSeeAll : !allowedIds.includes(scope)) setScope(allowedIds[0] ?? "s1");
+    // Keyed by the allowed stores' contents: `allowedIds` is a new array each render.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [allowedIds.join(), canSeeAll, scope]);
   const [query, setQuery] = useState("");
   const [category, setCategory] = useState<CategoryId | "all">("all");
@@ -235,14 +239,15 @@ function Dashboard({ user }: { user: SessionUser | null }) {
   const rows = useMemo(
     () =>
       PRODUCTS.map((p) => {
-        const perStore = stores.map((s) => qty(s.id, p.id));
+        const inScope = scope === "all" ? STORES : [storeById(scope)];
+        const perStore = inScope.map((s) => qty(s.id, p.id));
         const onHand = perStore.reduce((a, b) => a + b, 0);
         const storesOut = perStore.filter((q) => q === 0).length;
-        const st = !single ? (onHand === 0 ? "out" : storesOut > 0 || onHand <= p.reorderLevel * stores.length ? "low" : "ok") : stockStatus(onHand, p.reorderLevel);
-        const updated = single ? data.updatedAt[`${scope}:${p.id}`] : undefined;
+        const st = scope === "all" ? (onHand === 0 ? "out" : storesOut > 0 || onHand <= p.reorderLevel * inScope.length ? "low" : "ok") : stockStatus(onHand, p.reorderLevel);
+        const updated = scope !== "all" ? data.updatedAt[`${scope}:${p.id}`] : undefined;
         return { p, onHand, storesOut, status: st as "ok" | "low" | "out", value: onHand * p.price, updated };
       }),
-    [data.inventory, scope],
+    [qty, data.updatedAt, scope],
   );
 
   // KPIs, charts and recommendations: GET /api/analytics with the API, the same calculation offline.
