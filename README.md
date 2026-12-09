@@ -61,6 +61,7 @@ No external API keys or paid services.
 
 **Shopper app** (landing page)
 - Search with suggestions from `GET /api/products/search`, categories, "in stock only", sorting, Gurgaon locality picker
+- **Smarter search**: Hindi/Hinglish names (doodh → milk, tamatar → tomatoes, anda → eggs, chawal → rice, kela → bananas, dahi → yogurt, makhan → butter…) and one-letter typos ("tomatos", "yoghrt") still find the product; suggestions show the alias that matched ("doodh → Toned Milk"); no results offer "did you mean …?", popular products and Clear filters. One shared module (`web/src/state/search.ts`) drives both the API and the offline demo
 - Product cards: photo, price, In stock / Low stock / Out of stock, quantity, nearest store, distance, **freshness** of the count, Reserve for pickup
 - Product page with stock at every store and in-stock alternatives
 - **Reservations**: choose store and quantity, get a pickup code and a 2-hour countdown; cancel any time; unavailable stock is handled with a clear message and a suggested store
@@ -227,14 +228,14 @@ If you later need several API instances or managed backups, move to PostgreSQL. 
 ## Testing
 
 ```bash
-npm test          # 130 tests: npm run test:api (101) + npm run test:web (29)
+npm test          # 166 tests: npm run test:api (132) + npm run test:web (34)
 npm run lint
 npm run typecheck
 npm run build
 ```
 
-`test/api.test.ts` (23 tests, real SQLite through Fastify) covers:
-- product search, filters, distance sorting, wildcard safety
+`test/api.test.ts` (26 tests, real SQLite through Fastify) covers:
+- product search, filters, distance sorting, wildcard safety, aliases and typos with the `match` field, `didYouMean`, relevance order
 - inventory updates, validation, version conflicts, **stock never negative**
 - successful reservations, insufficient stock, all-or-nothing multi-item orders
 - **500 simultaneous requests for 50 units → exactly 50 succeed, stock ends at 0, no negative rows**
@@ -269,13 +270,16 @@ npm run build
 - a back-in-stock alert fires on restock: received live on the real Server-Sent Events stream by the subscriber only, listed as notified after a reload, and not fired twice
 - a pickup goes Reserved → Ready → Completed by the store's retailer (another store gets 403) and can't be cancelled afterwards
 
-Frontend tests (`web/src/test/`, Vitest + Testing Library + jsdom, 29 tests) render the real app. Tests in "Live API" mode use a small fake API installed as `fetch` (`fakeApi.ts`), so no server is needed:
-- `search.test.tsx`: results, suggestions (popular, products, categories, keyboard), the empty state with "Clear filters", the in-stock filter
+Frontend tests (`web/src/test/`, Vitest + Testing Library + jsdom, 34 tests) render the real app. Tests in "Live API" mode use a small fake API installed as `fetch` (`fakeApi.ts`), so no server is needed:
+- `search.test.tsx`: results, suggestions (popular, products, categories, keyboard), aliases shown in suggestions ("doodh → Toned Milk"), typo tolerance, the empty state with "did you mean …?", popular products and "Clear filters", the in-stock filter
+- `search-api.test.tsx`: in "Live API" mode the query goes to the API (relevance order) and the suggestion shows the alias
 - `reserve.test.tsx` (offline demo): reserve and cancel, stock goes down, out-of-stock products can't be reserved, quantity limits (1 to 5, capped by stock)
 - `reserve-api.test.tsx`: one POST with an `Idempotency-Key`, the server's pickup code, sold-out and partial-stock answers
 - `retailer.test.tsx`: demo accounts labelled demo only, sign-in success (token in sessionStorage and sent with requests), wrong password, store-scoped picker, admin scope, sign-out, a 401 on an action signs out
 - `lazy-pages.test.tsx`: the Retailer, Simulator, Stores and How-it-works pages show a loading skeleton, then render; the shop needs none
 - `offline-fallback.test.tsx`: an unreachable API shows the offline banner and Retry reconnects; the offline retailer page needs no sign-in; "Use the offline demo instead" while the server wakes up
+
+`test/search.test.ts` (28 tests) covers the shared search rules: every alias, typo tolerance (5+ letters, one edit, swaps count as one), short words and two-edit typos don't match, relevance order, literal `%`/`_`, "did you mean" suggestions.
 
 `test/web-logic.test.ts` (23 tests) covers the shared logic, the simulator maths, the browser session helpers and how public reservation updates merge with known details.
 
@@ -297,12 +301,13 @@ src/                 Fastify API
 web/src/             React app
   data/              shared sample catalogue: stores, products, seed generator
   state/logic.ts     shared business rules (used by API and offline demo)
+  state/search.ts    shared search: aliases, typo tolerance, relevance, did-you-mean
   state/DemoStore.tsx  data provider: API mode with SSE, or offline demo
   lib/api.ts         API client · lib/useRemote.ts search and analytics hooks
   lib/auth.ts        retailer sign-in session (sessionStorage) · lib/session.ts helpers
   pages/             Shop, Stores, ProductDetail, Pickups, Retailer, Simulator, How it works
   test/              frontend tests (Vitest) and the fake API they use
-test/                API, auth, privacy, security, flow and logic tests (node:test)
+test/                API, auth, privacy, security, flow, search and logic tests (node:test)
 scripts/             dev runner (npm run dev), build-time web env check
 docs/                API reference, screenshots
 render.yaml          Render Blueprint · .github/workflows: CI and Pages

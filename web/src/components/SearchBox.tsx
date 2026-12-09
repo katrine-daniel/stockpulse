@@ -1,8 +1,9 @@
 import { useId, useMemo, useRef, useState } from "react";
-import { LayoutGrid, Search, TrendingUp, X } from "lucide-react";
-import { CATEGORIES, productById } from "../data/products.ts";
+import { LayoutGrid, Search, SpellCheck, TrendingUp, X } from "lucide-react";
+import { CATEGORIES, PRODUCTS, productById } from "../data/products.ts";
 import type { CategoryId, Product } from "../data/types.ts";
 import { useDemo } from "../state/DemoStore.tsx";
+import { didYouMean, matchProduct } from "../state/search.ts";
 import { nearestInStock } from "../lib/availability.ts";
 import { useProductSearch } from "../lib/useRemote.ts";
 import { cx, km } from "../lib/format.ts";
@@ -10,7 +11,8 @@ import { go } from "../lib/router.ts";
 import { ProductImage } from "./ui.tsx";
 
 type Suggestion =
-  | { kind: "product"; product: Product }
+  | { kind: "product"; product: Product; alias?: { word: string; means: string } }
+  | { kind: "correction"; query: string }
   | { kind: "category"; id: CategoryId; name: string }
   | { kind: "popular"; product: Product };
 
@@ -32,15 +34,22 @@ export function SearchBox({ value, onChange, onCategory, popular }: { value: str
     const prods = (hits.value ?? [])
       .map((id) => productById(id))
       .filter((p): p is Product => Boolean(p))
-      .map((product) => ({ kind: "product" as const, product }));
-    return [...prods, ...cats.slice(0, 2)];
-  }, [value, popular, hits.value]);
+      // Show which alias matched, e.g. "doodh → Toned Milk".
+      .map((product) => ({ kind: "product" as const, product, alias: matchProduct(product, q)?.alias }));
+    const fix = !hits.loading && prods.length === 0 && cats.length === 0 ? didYouMean(q, PRODUCTS) : null;
+    return [...prods, ...cats.slice(0, 2), ...(fix ? [{ kind: "correction" as const, query: fix }] : [])];
+  }, [value, popular, hits.value, hits.loading]);
 
   const pick = (s: Suggestion) => {
     setOpen(false);
     if (s.kind === "category") {
       onChange("");
       onCategory(s.id);
+    } else if (s.kind === "correction") {
+      onChange(s.query);
+      setOpen(true);
+      setActive(-1);
+      input.current?.focus();
     } else go("product", s.product.id);
   };
 
@@ -93,11 +102,11 @@ export function SearchBox({ value, onChange, onCategory, popular }: { value: str
         <ul id={listId} role="listbox" className="absolute inset-x-0 top-full z-30 mt-2 overflow-hidden rounded-lg border border-slate-200 bg-white py-1 shadow-lg">
           {!value.trim() && <li className="px-4 pb-1 pt-2 text-xs font-medium text-slate-400">Popular near {locality.name}</li>}
           {items.map((s, i) => {
-            const p = s.kind === "category" ? null : s.product;
+            const p = s.kind === "category" || s.kind === "correction" ? null : s.product;
             const near = p ? nearestInStock(p.id, data, locality) : undefined;
             return (
               <li
-                key={s.kind === "category" ? s.id : `${s.kind}-${s.product.id}`}
+                key={s.kind === "category" ? s.id : s.kind === "correction" ? `fix-${s.query}` : `${s.kind}-${s.product.id}`}
                 id={`${listId}-${i}`}
                 role="option"
                 aria-selected={active === i}
@@ -106,7 +115,12 @@ export function SearchBox({ value, onChange, onCategory, popular }: { value: str
                 onMouseEnter={() => setActive(i)}
                 className={cx("flex cursor-pointer items-center gap-3 px-4 py-2", active === i && "bg-slate-50")}
               >
-                {s.kind === "category" ? (
+                {s.kind === "correction" ? (
+                  <>
+                    <span className="grid size-9 place-items-center rounded-md bg-teal-50"><SpellCheck className="size-4 text-teal-700" /></span>
+                    <span className="flex-1 text-sm text-slate-600">Did you mean <span className="font-medium text-slate-900">{s.query}</span>?</span>
+                  </>
+                ) : s.kind === "category" ? (
                   <>
                     <span className="grid size-9 place-items-center rounded-md bg-slate-100"><LayoutGrid className="size-4 text-slate-500" /></span>
                     <span className="flex-1 text-sm text-slate-800">{s.name}</span>
@@ -116,7 +130,10 @@ export function SearchBox({ value, onChange, onCategory, popular }: { value: str
                   <>
                     <ProductImage product={s.product} size="sm" className="size-9" />
                     <span className="min-w-0 flex-1">
-                      <span className="block truncate text-sm font-medium text-slate-900">{s.product.name}</span>
+                      <span className="block truncate text-sm font-medium text-slate-900">
+                        {s.kind === "product" && s.alias && <><span className="font-normal text-slate-500">{s.alias.word} →</span>{" "}</>}
+                        {s.product.name}
+                      </span>
                       <span className="block truncate text-xs text-slate-500">{s.product.brand} · {s.product.unit}</span>
                     </span>
                     {s.kind === "popular" && <TrendingUp className="size-4 text-slate-300" />}

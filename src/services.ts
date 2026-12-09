@@ -5,6 +5,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { tx, type DB } from "./db.ts";
 import { ApiError, badRequest, conflict, notFound } from "./errors.ts";
+import { didYouMean, queryWords, rankProducts } from "../web/src/state/search.ts";
 import type { DemoData } from "../web/src/state/logic.ts";
 import type { MovementType, Order, OrderStatus } from "../web/src/data/types.ts";
 
@@ -97,42 +98,32 @@ export class Services {
   }
 
   /**
-   * Product search: text match on name, brand, category and description, optional category and
-   * in-stock filters, and the nearest store with stock when a location is given.
+   * Product search with the shared rules in web/src/state/search.ts (aliases such as doodh → milk,
+   * one-letter typo tolerance, relevance), so the API and the offline demo find the same products.
+   * The catalogue is small, so matching runs on the rows of the chosen category in memory.
    */
   search(q: { q?: string; category?: string; inStock?: boolean; lat?: number; lng?: number; sort?: string; limit?: number }) {
-    const terms = (q.q ?? "").toLowerCase().split(/\s+/).filter(Boolean).slice(0, 5);
-    const where: string[] = [];
-    const args: string[] = [];
-    for (const t of terms) {
-      where.push("(lower(name) LIKE ? ESCAPE '\\' OR lower(brand) LIKE ? ESCAPE '\\' OR lower(category) LIKE ? ESCAPE '\\' OR lower(description) LIKE ? ESCAPE '\\')");
-      const like = `%${t.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
-      args.push(like, like, like, like);
-    }
-    if (q.category) {
-      where.push("category = ?");
-      args.push(q.category);
-    }
-    const rows = this.db.prepare(`SELECT * FROM products ${where.length ? `WHERE ${where.join(" AND ")}` : ""}`).all(...args) as unknown as ProductRow[];
+    const text = q.q ?? "";
+    const rows = (q.category
+      ? this.db.prepare("SELECT * FROM products WHERE category = ? ORDER BY id").all(q.category)
+      : this.db.prepare("SELECT * FROM products ORDER BY id").all()) as unknown as ProductRow[];
     const stores = this.listStores();
     const inv = this.db.prepare("SELECT store_id, product_id, qty, updated_at FROM inventory WHERE qty > 0").all() as { store_id: string; product_id: string; qty: number; updated_at: string }[];
     const byProduct = new Map<string, typeof inv>();
     for (const r of inv) byProduct.set(r.product_id, [...(byProduct.get(r.product_id) ?? []), r]);
     const here = q.lat !== undefined && q.lng !== undefined ? { lat: q.lat, lng: q.lng } : null;
 
-    let results = rows.map((p) => {
+    let results = rankProducts(rows, text).map(({ product: p, match }) => {
       const stock = (byProduct.get(p.id) ?? []).map((r) => {
         const s = stores.find((x) => x.id === r.store_id)!;
         return { storeId: r.store_id, qty: r.qty, updatedAt: r.updated_at, distanceKm: here ? distanceKm(here, s) : null };
       });
       stock.sort((a, b) => (a.distanceKm ?? 0) - (b.distanceKm ?? 0));
-      // Relevance: name starts with the first term, then name contains it, then anything else.
-      const name = p.name.toLowerCase();
-      const relevance = terms.length ? (name.startsWith(terms[0]) ? 0 : name.includes(terms[0]) ? 1 : 2) : 0;
-      return { product: product(p), nearest: stock[0] ?? null, storesInStock: stock.length, totalQty: stock.reduce((n, s) => n + s.qty, 0), relevance };
+      const how = match.alias || match.typo ? { ...(match.alias && { alias: match.alias }), ...(match.typo && { typo: match.typo }) } : null;
+      return { product: product(p), nearest: stock[0] ?? null, storesInStock: stock.length, totalQty: stock.reduce((n, s) => n + s.qty, 0), match: how, relevance: match.score };
     });
     if (q.inStock) results = results.filter((r) => r.storesInStock > 0);
-    const sort = q.sort ?? (terms.length ? "relevance" : "nearest");
+    const sort = q.sort ?? (queryWords(text).length ? "relevance" : "nearest");
     results.sort((a, b) => {
       if (sort === "price-asc") return a.product.price - b.product.price;
       if (sort === "price-desc") return b.product.price - a.product.price;
@@ -140,7 +131,9 @@ export class Services {
       if (sort === "relevance" && a.relevance !== b.relevance) return a.relevance - b.relevance;
       return (a.nearest?.distanceKm ?? (a.nearest ? 0 : 999)) - (b.nearest?.distanceKm ?? (b.nearest ? 0 : 999)) || a.product.name.localeCompare(b.product.name);
     });
-    return results.slice(0, q.limit ?? 50).map(({ relevance: _r, ...rest }) => rest);
+    // "Did you mean …?" only when the words themselves found nothing (not when a filter hid the hits).
+    const suggestion = results.length === 0 ? didYouMean(text, rows) : null;
+    return { results: results.slice(0, q.limit ?? 50).map(({ relevance: _r, ...rest }) => rest), didYouMean: suggestion };
   }
 
   /* ---------- inventory ---------- */

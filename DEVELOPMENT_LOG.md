@@ -192,3 +192,37 @@ A commit can't contain its own hash, so each entry names its commit message, and
 - Manual check (API on port 3100, Vite dev with `VITE_API_URL=http://localhost:3100`): "Live API" mode, the Simulator and Retailer pages load on demand, demo admin sign-in shows the dashboard, no console errors. Servers stopped afterwards.
 
 **Commit:** `ci: lint, production build checks, CI-gated deploys and lazy-loaded pages`
+
+---
+
+## Day 7 – 2026-12-09
+
+**Previous commit:** `caf9947`
+
+**Task:** Smarter search.
+
+**Why:** Shoppers in Gurgaon often type the Hindi name ("doodh", "chawal", "anda") or make a small typo on a phone keyboard, and both returned "No products match". The empty state was a dead end, and the API and the offline demo used different matching and ordering.
+
+**Changes:**
+- New shared module `web/src/state/search.ts` (pure TypeScript, run by Node for the API and bundled for the offline demo): `SYNONYMS` (doodh/dudh → milk, tamatar → tomato, anda/ande → egg, atta → atta/flour, chawal → rice, pyaz/pyaaz/kanda → onion, kela → banana, seb → apple, dahi → curd/yogurt, chai → tea, makhan → butter, paneer → cheese, namak → salt, chana/chole, gajar, palak, santra, aam, badam, sarson, tel, biscuit, roti, sabun…), `matchProduct`, `rankProducts`, `didYouMean` and an edit distance that counts a swap of neighbours as one edit.
+- Rules: every query word must match (as before); a word matches as plain text in the name, brand, category (id and display name, so "vegetables" works) or description, or through its alias, or, for words of 5+ letters, with one edit against a word in the name, brand or category (not the description, to avoid false hits). Misspelt aliases of 5+ letters work too ("tamatr"). `%` and `_` stay literal.
+- Relevance kept and extended: the first word decides (name starts with it → name contains it → other text → typo in name → typo elsewhere), the other words break ties, then the nearest store. Alias matches rank like the English word they stand for.
+- API: `svc.search` now uses the shared ranking on the products of the chosen category (30 rows; the category filter stays in SQL, no other new queries, so no new index is needed). Each result has a new `match` field (`null`, `{ alias: { word, means } }` or `{ typo: { word, fixed } }`) and `meta.didYouMean` is a corrected query when the words find nothing (not when a filter hid real matches). Response shape otherwise unchanged.
+- Offline demo: `useProductSearch` uses the same `rankProducts`, and now sorts by relevance first when there is a query (the API mode already did), so both modes give the same order.
+- Suggestions show the alias that matched ("doodh → Toned Milk") and, when nothing matches, a "Did you mean milk?" option that corrects the query.
+- Empty state: "No results for "mlik" — did you mean milk?" with a "Search for "milk"" button, "Clear filters", a hint to try a Hindi name, and up to five popular products as links.
+- Choices: an alias with no product in the sample catalogue (pyaz/kanda → onion) finds nothing rather than something unrelated; paneer maps to cheese (the closest sample product); short words (under 5 letters) get "did you mean" instead of automatic typo matching, because they have too many one-edit neighbours (e.g. "mlik" → milk is suggested, not silently matched).
+
+**Files modified:**
+- `web/src/state/search.ts` (new)
+- `src/services.ts`, `src/app.ts`
+- `web/src/lib/useRemote.ts`, `web/src/components/SearchBox.tsx`, `web/src/pages/Shop.tsx`
+- `test/search.test.ts` (new), `test/api.test.ts`, `web/src/test/search.test.tsx`, `web/src/test/search-api.test.tsx` (new), `web/src/test/fakeApi.ts` (the fake API now uses the shared ranking)
+- `docs/API.md`, `README.md`, `DEVELOPMENT_LOG.md`
+
+**Tests:**
+- `npm test`: 166/166 pass. `test:api` 132 (26 API (3 new), 13 auth, 13 privacy, 19 security, 3 flows, 7 configuration, 28 search (new), 23 logic); `test:web` 34 in 7 files (5 new: alias suggestion, typo, did-you-mean in the empty state and in the suggestions, alias label in "Live API" mode).
+- `npm run lint`: clean. `npm run typecheck`: clean. `npm run build`: passes; main bundle 336.4 kB (105.7 kB gzip), +5.9 kB for the search module and empty state.
+- Manual check (API on port 3100, Vite with `VITE_API_URL=http://localhost:3100`, "Live API" mode): "doodh" suggests "doodh → Toned Milk" and shows 1 result; "mlik" shows "Did you mean milk?" in the suggestions and the empty state with popular products; `GET /api/products/search?q=mlik` returns `didYouMean: "milk"`; no console errors. Servers stopped afterwards.
+
+**Commit:** `feat: typo-tolerant search with Hindi/English aliases and did-you-mean`

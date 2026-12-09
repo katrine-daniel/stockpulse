@@ -314,8 +314,8 @@ export function buildApp(db: DB, opts: AppOptions = {}) {
       async (req) => {
         const q = req.query as { q?: string; category?: string; inStock?: boolean; lat?: number; lng?: number; sort?: string; limit: number };
         if ((q.lat === undefined) !== (q.lng === undefined)) throw badRequest("invalid_location", "Send both lat and lng, or neither.");
-        const results = svc.search(q);
-        return ok(results, { count: results.length, query: q.q ?? "" });
+        const { results, didYouMean } = svc.search(q);
+        return ok(results, { count: results.length, query: q.q ?? "", didYouMean });
       },
     );
 

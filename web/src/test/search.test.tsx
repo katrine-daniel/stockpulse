@@ -43,7 +43,11 @@ describe("product search (offline demo)", () => {
     const { user } = renderApp();
     await user.type(searchBox(), "zzqx");
     expect(await screen.findByText("No products match")).toBeTruthy();
-    expect(screen.getByText(/Nothing found for "zzqx"/)).toBeTruthy();
+    expect(screen.getByText(/No results for "zzqx"/)).toBeTruthy();
+    expect(screen.queryByText(/did you mean/)).toBeNull();
+    // Popular products so the page is never a dead end.
+    const popular = screen.getByRole("list", { name: "Popular products" });
+    expect(within(popular).getAllByRole("link").length).toBeGreaterThan(0);
 
     await user.click(screen.getByRole("button", { name: "Clear filters" }));
     expect(await screen.findByRole("heading", { name: /All products/ })).toBeTruthy();
@@ -57,5 +61,45 @@ describe("product search (offline demo)", () => {
     await user.click(screen.getByRole("checkbox", { name: "In stock only" }));
     // Greek yogurt is out of stock at every sample store.
     expect(await screen.findByText("No products match")).toBeTruthy();
+  });
+
+  test("Hindi names find the English product and the suggestion shows the alias", async () => {
+    const { user } = renderApp();
+    await user.type(searchBox(), "doodh");
+    expect(await screen.findByRole("option", { name: /doodh → Toned Milk/ })).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: /^1 result(?!s)/ })).toBeTruthy();
+    expect(within(screen.getByRole("article")).getByText("Toned Milk")).toBeTruthy();
+
+    await user.clear(searchBox());
+    await user.type(searchBox(), "chawal");
+    expect(await screen.findByRole("option", { name: /chawal → Basmati Rice/ })).toBeTruthy();
+  });
+
+  test("a one-letter typo still finds the product", async () => {
+    const { user } = renderApp();
+    await user.type(searchBox(), "tomatos");
+    expect(await screen.findByRole("option", { name: /Hybrid Tomatoes/ })).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: /^1 result(?!s)/ })).toBeTruthy();
+  });
+
+  test("no matches offers \"did you mean\" in the empty state and in the suggestions", async () => {
+    const { user } = renderApp();
+    await user.type(searchBox(), "mlik");
+    expect(await screen.findByText("No products match")).toBeTruthy();
+    expect(screen.getByText(/No results for "mlik" — did you mean/)).toBeTruthy();
+    expect(await screen.findByRole("option", { name: /Did you mean milk\?/ })).toBeTruthy();
+
+    await user.click(screen.getByRole("button", { name: 'Search for "milk"' }));
+    expect((searchBox() as HTMLInputElement).value).toBe("milk");
+    expect(await screen.findByRole("heading", { name: /^\d+ results?/ })).toBeTruthy();
+    expect(screen.getAllByRole("article").some((c) => within(c).queryByText("Toned Milk"))).toBe(true);
+  });
+
+  test("picking the \"did you mean\" suggestion corrects the search", async () => {
+    const { user } = renderApp();
+    await user.type(searchBox(), "bananna");
+    await user.click(await screen.findByRole("option", { name: /Did you mean bananas\?/ }));
+    expect((searchBox() as HTMLInputElement).value).toBe("bananas");
+    expect(await screen.findByRole("option", { name: /Robusta Bananas/ })).toBeTruthy();
   });
 });

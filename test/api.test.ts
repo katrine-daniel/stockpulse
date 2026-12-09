@@ -91,6 +91,41 @@ describe("products and stores", () => {
     assert.equal(near.nearest.distanceKm, 0);
   });
 
+  test("search understands Hindi aliases and reports the match", async () => {
+    const res = (await app.inject("/api/products/search?q=doodh")).json();
+    assert.equal(res.data[0].product.name, "Toned Milk");
+    assert.deepEqual(res.data[0].match, { alias: { word: "doodh", means: "milk" } });
+    assert.equal(res.meta.didYouMean, null);
+    const plain = (await app.inject("/api/products/search?q=milk")).json().data[0];
+    assert.equal(plain.match, null, "a plain match has no alias or typo");
+    assert.equal((await app.inject("/api/products/search?q=chawal&category=staples")).json().data[0].product.name, "Basmati Rice");
+    assert.equal((await app.inject("/api/products/search?q=chawal&category=dairy-eggs")).json().data.length, 0);
+  });
+
+  test("search tolerates one-letter typos and suggests a fix when nothing matches", async () => {
+    const typo = (await app.inject("/api/products/search?q=tomatos")).json().data[0];
+    assert.equal(typo.product.name, "Hybrid Tomatoes");
+    assert.deepEqual(typo.match, { typo: { word: "tomatos", fixed: "tomatoes" } });
+
+    const none = (await app.inject("/api/products/search?q=mlik")).json();
+    assert.equal(none.data.length, 0);
+    assert.equal(none.meta.didYouMean, "milk");
+    assert.equal((await app.inject("/api/products/search?q=zzqx")).json().meta.didYouMean, null);
+    // A filter that hides real matches is not a typo: no suggestion.
+    for (const s of ["s1", "s2", "s3", "s4", "s5"]) setQty(s, "p08", 0);
+    const hidden = (await app.inject("/api/products/search?q=greek&inStock=true")).json();
+    assert.equal(hidden.data.length, 0);
+    assert.equal(hidden.meta.didYouMean, null);
+  });
+
+  test("search keeps relevance order with aliases: exact name matches first", async () => {
+    const rows = (await app.inject("/api/products/search?q=butter")).json().data as { product: { name: string } }[];
+    assert.deepEqual(rows.slice(0, 2).map((r) => r.product.name), ["Butter Croissants", "Salted Butter"]);
+    const makhan = (await app.inject("/api/products/search?q=makhan")).json().data as { product: { name: string } }[];
+    assert.equal(makhan[0].product.name, "Butter Croissants");
+    assert.ok(makhan.some((r) => r.product.name === "Salted Butter"));
+  });
+
   test("search treats wildcards literally and validates location", async () => {
     assert.equal((await app.inject("/api/products/search?q=%25%25")).json().data.length, 0);
     const res = await app.inject("/api/products/search?lat=28.4");

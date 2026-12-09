@@ -111,14 +111,26 @@ All products (optionally one category), each with `totalQty` and `storesInStock`
 ### `GET /api/products/search`
 | Query | Type | |
 |---|---|---|
-| `q` | string ≤100 | Words matched in name, brand, category and description (all words must match) |
+| `q` | string ≤100 | Words matched in name, brand, category and description (all words must match, up to 5). Hindi/Hinglish aliases and one-letter typos also match (see below) |
 | `category` | string | e.g. `fruits-veg`, `dairy-eggs`, `bakery`, `staples`, `snacks-drinks`, `personal-care`, `household` |
 | `inStock` | boolean | Only products with stock somewhere |
 | `lat`, `lng` | number | Shopper location; adds `distanceKm` and sorts by the nearest store with stock |
 | `sort` | `relevance` \| `nearest` \| `price-asc` \| `price-desc` \| `name` | Default `relevance` with `q`, otherwise `nearest` |
 | `limit` | 1–100 | Default 50 |
 
-Each result: `{ product, nearest: { storeId, qty, updatedAt, distanceKm } | null, storesInStock, totalQty }`.
+Each result: `{ product, nearest: { storeId, qty, updatedAt, distanceKm } | null, storesInStock, totalQty, match }`.
+
+`match` is `null` for a plain text match. Otherwise it says how the product was found:
+- `{ "alias": { "word": "doodh", "means": "milk" } }`: a Hindi/Hinglish word mapped to the English product word (doodh/dudh → milk, tamatar → tomato, anda → egg, atta, chawal → rice, pyaz/kanda → onion, kela → banana, seb → apple, dahi → curd/yogurt, chai → tea, makhan → butter, paneer → cheese, namak → salt, gajar, palak, santra, aam, badam, sarson, tel…). The full list is `SYNONYMS` in `web/src/state/search.ts`, shared with the offline demo.
+- `{ "typo": { "word": "tomatos", "fixed": "tomatoes" } }`: a word of 5+ letters one edit away (a letter added, removed or changed, or two neighbours swapped) from a word in the product's name, brand or category.
+
+Relevance (`sort=relevance`, the default with `q`): the first word decides (name starts with it, name contains it, other text, typo), the other words break ties, then the nearest store. `%` and `_` are ordinary characters.
+
+`meta`: `{ count, query, didYouMean }`. When nothing matches the words (not when a filter hid the matches), `didYouMean` is a corrected query that does find products, else `null`:
+
+```json
+{ "data": [], "meta": { "count": 0, "query": "mlik", "didYouMean": "milk" } }
+```
 
 ```bash
 curl "http://localhost:3000/api/products/search?q=milk&lat=28.4521&lng=77.0726"

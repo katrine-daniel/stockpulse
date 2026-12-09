@@ -9,6 +9,7 @@ import { PRODUCTS } from "../data/products.ts";
 import { STORES } from "../data/stores.ts";
 import { DEMO_ACCOUNTS, type SessionUser } from "../lib/session.ts";
 import { computeAnalytics, computeStockouts, freshData } from "../state/logic.ts";
+import { rankProducts } from "../state/search.ts";
 
 export const API_BASE = "http://api.test";
 
@@ -41,8 +42,8 @@ export function installFakeApi(override?: Override) {
     if (method === "GET" && path.startsWith("/api/inventory/")) return ok(inventory.filter((r) => r.productId === path.split("/")[3]));
     if (method === "GET" && (path === "/api/reservations" || path === "/api/movements" || path === "/api/notifications")) return ok([]);
     if (method === "GET" && path === "/api/products/search") {
-      const q = (req.query.get("q") ?? "").toLowerCase();
-      return ok(PRODUCTS.filter((p) => !q || p.name.toLowerCase().includes(q)).map((product) => ({ product })));
+      // Same shared matching as the real API (aliases, typos, relevance).
+      return ok(rankProducts(PRODUCTS, req.query.get("q") ?? "").map(({ product }) => ({ product })));
     }
     if (method === "GET" && path === "/api/analytics") return ok(computeAnalytics(data, STORES.map((s) => s.id)));
     if (method === "GET" && path === "/api/analytics/stockouts") return ok(computeStockouts(data, STORES.map((s) => s.id)));

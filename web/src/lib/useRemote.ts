@@ -4,6 +4,7 @@ import { STORES } from "../data/stores.ts";
 import type { CategoryId } from "../data/types.ts";
 import { useDemo } from "../state/DemoStore.tsx";
 import { computeAnalytics, computeStockouts, type Analytics, type Stockout } from "../state/logic.ts";
+import { rankProducts } from "../state/search.ts";
 import { nearestInStock } from "./availability.ts";
 import { api } from "./api.ts";
 
@@ -12,7 +13,7 @@ interface Remote<T> { value: T | null; loading: boolean; error: string | null; r
 
 /**
  * Product search. With the API, results come from GET /api/products/search (debounced);
- * offline, the same filters run on local data. Returns product ids in result order.
+ * offline, the same matching (state/search.ts) runs on local data. Returns product ids in result order.
  */
 export function useProductSearch(q: { query: string; category: CategoryId | "all"; inStock: boolean; sort: Sort; limit?: number; enabled?: boolean }): Remote<string[]> {
   const { mode, data, locality } = useDemo();
@@ -26,16 +27,16 @@ export function useProductSearch(q: { query: string; category: CategoryId | "all
     if (mode === "offline") {
       // Short pause so filtering feels the same as a network search.
       const t = setTimeout(() => {
-        const ql = query.toLowerCase();
-        const rows = PRODUCTS.filter((p) => q.category === "all" || p.category === q.category)
-          .filter((p) => !ql || `${p.name} ${p.brand} ${p.category} ${p.description}`.toLowerCase().includes(ql))
-          .map((p) => ({ p, near: nearestInStock(p.id, data, locality) }))
+        // Same matching and relevance as the API (state/search.ts): aliases, typos, then nearest.
+        const rows = rankProducts(PRODUCTS.filter((p) => q.category === "all" || p.category === q.category), query)
+          .map(({ product: p, match }) => ({ p, score: match.score, near: nearestInStock(p.id, data, locality) }))
           .filter((r) => !q.inStock || r.near);
         rows.sort((a, b) => {
           if (q.sort === "price-asc") return a.p.price - b.p.price;
           if (q.sort === "price-desc") return b.p.price - a.p.price;
           if (q.sort === "name") return a.p.name.localeCompare(b.p.name);
-          return (a.near?.distance ?? 99) - (b.near?.distance ?? 99);
+          if (query && a.score !== b.score) return a.score - b.score;
+          return (a.near?.distance ?? 99) - (b.near?.distance ?? 99) || a.p.name.localeCompare(b.p.name);
         });
         setState({ value: rows.slice(0, q.limit ?? 100).map((r) => r.p.id), loading: false, error: null });
       }, 200);
