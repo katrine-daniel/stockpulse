@@ -4,7 +4,8 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { openDb, SCHEMA_VERSION, type DB } from "../src/db.ts";
+import { openSqlite, SCHEMA_VERSION, type Database } from "../src/db/index.ts";
+import { openTestDb } from "./helpers/db.ts";
 import { seed } from "../src/seed.ts";
 import { buildApp } from "../src/app.ts";
 import { DEMO_ADMIN_EMAIL, demoRetailerEmail, hashPassword, seedDemoUsers, verifyPassword } from "../src/auth.ts";
@@ -13,13 +14,13 @@ import { loadConfig } from "../src/config.ts";
 const START = Date.parse("2026-12-04T10:00:00Z");
 const PASSWORD = "demo-pass-for-tests";
 let clock = START;
-let db: DB;
+let db: Database;
 let app: ReturnType<typeof buildApp>;
 
-const invId = (store: string, product: string) =>
-  (db.prepare("SELECT id FROM inventory WHERE store_id = ? AND product_id = ?").get(store, product) as { id: number }).id;
-const qtyOf = (store: string, product: string) =>
-  (db.prepare("SELECT qty FROM inventory WHERE store_id = ? AND product_id = ?").get(store, product) as { qty: number }).qty;
+const invId = async (store: string, product: string) =>
+  ((await db.get("SELECT id FROM inventory WHERE store_id = ? AND product_id = ?", store, product)) as { id: number }).id;
+const qtyOf = async (store: string, product: string) =>
+  ((await db.get("SELECT qty FROM inventory WHERE store_id = ? AND product_id = ?", store, product)) as { qty: number }).qty;
 
 async function login(email: string, password = PASSWORD) {
   return app.inject({ method: "POST", url: "/api/auth/login", payload: { email, password } });
@@ -35,16 +36,16 @@ const reserve = (key: string, body: object, headers: Record<string, string> = {}
   app.inject({ method: "POST", url: "/api/reservations", headers: { "idempotency-key": key, ...headers }, payload: body });
 
 // One database for the whole file (scrypt is deliberately slow); each test resets the clock.
-before(() => {
-  db = openDb(":memory:");
-  seed(db, START);
-  seedDemoUsers(db, PASSWORD, START);
+before(async () => {
+  db = await openTestDb();
+  await seed(db, START);
+  await seedDemoUsers(db, PASSWORD, START);
   // One app for the whole file signs in many times, so rate limits are off (see security.test.ts).
   app = buildApp(db, { now: () => clock, sweepMs: 0, auth: { secret: "a-test-secret-that-is-long-enough", ttlMinutes: 60 }, rateLimit: false });
 });
 after(async () => {
   await app.close();
-  db.close();
+  await db.close();
 });
 beforeEach(() => {
   clock = START;
@@ -62,13 +63,13 @@ describe("passwords", () => {
     assert.equal(verifyPassword("x", "not-a-hash"), false);
   });
 
-  test("demo accounts are stored hashed, one admin and one retailer per store, idempotently", () => {
-    const rows = db.prepare("SELECT email, password_hash, role, store_id FROM users ORDER BY id").all() as { email: string; password_hash: string; role: string; store_id: string | null }[];
+  test("demo accounts are stored hashed, one admin and one retailer per store, idempotently", async () => {
+    const rows = (await db.all("SELECT email, password_hash, role, store_id FROM users ORDER BY id")) as { email: string; password_hash: string; role: string; store_id: string | null }[];
     assert.equal(rows.length, 6);
     assert.deepEqual([rows[0].email, rows[0].role, rows[0].store_id], [DEMO_ADMIN_EMAIL, "admin", null]);
     assert.deepEqual(rows.slice(1).map((r) => [r.email, r.store_id]), ["s1", "s2", "s3", "s4", "s5"].map((s) => [demoRetailerEmail(s), s]));
     assert.ok(rows.every((r) => r.password_hash.startsWith("scrypt$") && !r.password_hash.includes(PASSWORD)));
-    assert.deepEqual(seedDemoUsers(db, PASSWORD, START), { accounts: 6, created: 0, updated: 0 });
+    assert.deepEqual(await seedDemoUsers(db, PASSWORD, START), { accounts: 6, created: 0, updated: 0 });
   });
 });
 
@@ -123,27 +124,27 @@ describe("login", () => {
 
 describe("role-based access", () => {
   test("stock changes need a sign-in", async () => {
-    const id = invId("s1", "p01");
-    const before = qtyOf("s1", "p01");
+    const id = await invId("s1", "p01");
+    const before = await qtyOf("s1", "p01");
     const res = await restock(id);
     assert.equal(res.statusCode, 401);
     assert.equal(res.json().error.code, "unauthorized");
-    assert.equal(qtyOf("s1", "p01"), before, "nothing changed");
+    assert.equal(await qtyOf("s1", "p01"), before, "nothing changed");
   });
 
   test("a retailer manages their own store only; an admin manages all", async () => {
     const s1 = await tokenOf(demoRetailerEmail("s1"));
-    assert.equal((await restock(invId("s1", "p03"), s1)).statusCode, 200);
-    const other = await restock(invId("s2", "p03"), s1);
+    assert.equal((await restock(await invId("s1", "p03"), s1)).statusCode, 200);
+    const other = await restock(await invId("s2", "p03"), s1);
     assert.equal(other.statusCode, 403);
     assert.equal(other.json().error.code, "forbidden");
 
     const admin = await tokenOf(DEMO_ADMIN_EMAIL);
-    for (const s of ["s1", "s2", "s5"]) assert.equal((await restock(invId(s, "p04"), admin)).statusCode, 200, s);
+    for (const s of ["s1", "s2", "s5"]) assert.equal((await restock(await invId(s, "p04"), admin)).statusCode, 200, s);
   });
 
   test("reservation status changes follow the same rules", async () => {
-    db.prepare("UPDATE inventory SET qty = 10 WHERE store_id = 's3' AND product_id = 'p06'").run();
+    (await db.run("UPDATE inventory SET qty = 10 WHERE store_id = 's3' AND product_id = 'p06'"));
     const id = (await reserve("auth-res-001", { storeId: "s3", productId: "p06", qty: 1 }, { "x-client-id": "shopper-auth-1" })).json().data.id;
     const patch = (headers: Record<string, string>) => app.inject({ method: "PATCH", url: `/api/reservations/${id}`, headers, payload: { status: "Ready" } });
     assert.equal((await patch({ "x-client-id": "shopper-auth-1" })).statusCode, 401, "shoppers can't mark their own order ready");
@@ -154,7 +155,7 @@ describe("role-based access", () => {
   });
 
   test("shoppers cancel their own reservations; others need a retailer sign-in for that store", async () => {
-    db.prepare("UPDATE inventory SET qty = 10 WHERE store_id = 's2' AND product_id = 'p09'").run();
+    (await db.run("UPDATE inventory SET qty = 10 WHERE store_id = 's2' AND product_id = 'p09'"));
     const shopper = { "x-client-id": "shopper-auth-2" };
     const mk = async (key: string) => (await reserve(key, { storeId: "s2", productId: "p09", qty: 1 }, shopper)).json().data.id as string;
     const cancel = (id: string, headers: Record<string, string>) => app.inject({ method: "DELETE", url: `/api/reservations/${id}`, headers });
@@ -169,7 +170,7 @@ describe("role-based access", () => {
     assert.equal((await cancel(b, await tokenOf(demoRetailerEmail("s2")))).statusCode, 200, "the store's retailer");
     const c = await mk("auth-cancel-3");
     assert.equal((await cancel(c, await tokenOf(DEMO_ADMIN_EMAIL))).statusCode, 200, "an admin");
-    assert.equal(qtyOf("s2", "p09"), 10);
+    assert.equal(await qtyOf("s2", "p09"), 10);
   });
 
   test("CORS lets the browser send the Authorization header", async () => {
@@ -179,21 +180,22 @@ describe("role-based access", () => {
 });
 
 describe("setup", () => {
-  test("a database from before accounts existed upgrades and keeps its data", () => {
+  // SQLite only: PostgreSQL databases start at the current schema (schema_migrations).
+  test("a SQLite database from before accounts existed upgrades and keeps its data", async () => {
     const dir = mkdtempSync(join(tmpdir(), "stockpulse-auth-"));
     const file = join(dir, "old.db");
     try {
-      let old = openDb(file);
-      seed(old, START);
-      old.prepare("UPDATE inventory SET qty = 77 WHERE store_id = 's1' AND product_id = 'p01'").run();
-      old.exec("DROP TABLE users; PRAGMA user_version = 1;"); // what a Day 1 database looks like
-      old.close();
+      let old = openSqlite(file);
+      await seed(old, START);
+      await old.run("UPDATE inventory SET qty = 77 WHERE store_id = 's1' AND product_id = 'p01'");
+      await old.exec("DROP TABLE users; PRAGMA user_version = 1;"); // what a Day 1 database looks like
+      await old.close();
 
-      old = openDb(file);
-      assert.equal((old.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, SCHEMA_VERSION);
-      assert.equal((old.prepare("SELECT qty FROM inventory WHERE store_id = 's1' AND product_id = 'p01'").get() as { qty: number }).qty, 77);
-      assert.equal(seedDemoUsers(old, PASSWORD).created, 6);
-      old.close();
+      old = openSqlite(file);
+      assert.equal((await old.get<{ user_version: number }>("PRAGMA user_version"))!.user_version, SCHEMA_VERSION);
+      assert.equal((await old.get<{ qty: number }>("SELECT qty FROM inventory WHERE store_id = 's1' AND product_id = 'p01'"))!.qty, 77);
+      assert.equal((await seedDemoUsers(old, PASSWORD)).created, 6);
+      await old.close();
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

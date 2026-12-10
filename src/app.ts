@@ -1,10 +1,12 @@
 import Fastify, { type FastifyReply, type FastifyRequest, type FastifyServerOptions } from "fastify";
 import cors from "@fastify/cors";
 import rateLimit from "@fastify/rate-limit";
+import swagger from "@fastify/swagger";
+import swaggerUi from "@fastify/swagger-ui";
 import { EventEmitter } from "node:events";
+import { readFileSync } from "node:fs";
 import { randomBytes, randomUUID } from "node:crypto";
-import type { DB } from "./db.ts";
-import { SCHEMA_VERSION } from "./db.ts";
+import { SCHEMA_VERSION, type Database } from "./db/index.ts";
 import { ApiError, badRequest } from "./errors.ts";
 import { Auth, assertStoreAccess, bearer, unauthorized, type User } from "./auth.ts";
 import { Services, distanceKm, inventory, product, store, type ChangeEvent } from "./services.ts";
@@ -49,6 +51,9 @@ export const SECURITY_HEADERS: Record<string, string> = {
   "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
   "cross-origin-opener-policy": "same-origin",
 };
+
+/** For the /docs page only: scripts from this server only, nothing loaded from elsewhere, no framing. */
+export const DOCS_CSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
 /* ---------- request schemas ---------- */
 
@@ -126,7 +131,37 @@ const NO_QUERY = { type: "object", additionalProperties: false, properties: {} }
 
 const ok = (data: unknown, meta?: Record<string, unknown>) => (meta ? { data, meta } : { data });
 
-export function buildApp(db: DB, opts: AppOptions = {}) {
+const VERSION = (JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { version: string }).version;
+
+/** OpenAPI summaries and tags for /docs, by "METHOD /path". The request schemas come from the routes themselves. */
+const ROUTE_DOCS: Record<string, [tag: string, summary: string, signedIn?: boolean]> = {
+  "GET /": ["System", "API name and list of endpoints"],
+  "GET /health": ["System", "Health check: database type and schema version"],
+  "POST /api/auth/login": ["Sign-in", "Sign in a retailer or admin; returns a Bearer token"],
+  "GET /api/auth/me": ["Sign-in", "The signed-in account", true],
+  "GET /api/products": ["Products", "All products with total stock"],
+  "GET /api/products/search": ["Products", "Search with aliases (doodh → milk), typo tolerance and nearest store"],
+  "GET /api/products/:id": ["Products", "One product with availability per store"],
+  "GET /api/stores": ["Stores", "All stores, optionally sorted by distance"],
+  "GET /api/stores/:id": ["Stores", "One store with its inventory"],
+  "GET /api/inventory": ["Inventory", "Inventory rows, filtered by store or product"],
+  "GET /api/inventory/:productId": ["Inventory", "Inventory of one product in every store"],
+  "PATCH /api/inventory/:id": ["Inventory", "Set a count or apply a change (retailer for that store, or admin)", true],
+  "GET /api/movements": ["Inventory", "Stock movements (sales, restocks, holds)"],
+  "POST /api/reservations": ["Reservations", "Reserve for pickup (needs an Idempotency-Key header)"],
+  "GET /api/reservations": ["Reservations", "Reservations (public view hides customer details)"],
+  "GET /api/reservations/:id": ["Reservations", "One reservation"],
+  "PATCH /api/reservations/:id": ["Reservations", "Mark ready or completed (retailer for that store, or admin)", true],
+  "DELETE /api/reservations/:id": ["Reservations", "Cancel: the shopper who made it, or a retailer for its store"],
+  "GET /api/notifications": ["Alerts", "This browser's back-in-stock alerts (X-Client-Id)"],
+  "POST /api/notifications": ["Alerts", "Ask to be told when a product is back in stock"],
+  "DELETE /api/notifications/:id": ["Alerts", "Remove an alert"],
+  "GET /api/analytics": ["Analytics", "KPIs, sales by day and low stock"],
+  "GET /api/analytics/stockouts": ["Analytics", "Stockouts and estimated lost sales"],
+  "GET /api/events": ["Live updates", "Server-Sent Events stream of stock and reservation changes"],
+};
+
+export function buildApp(db: Database, opts: AppOptions = {}) {
   // removeAdditional: false makes `additionalProperties: false` reject unknown fields (400)
   // instead of silently dropping them, which is Fastify's default.
   // Every request gets a random id: it is logged with server errors and returned as X-Request-Id.
@@ -147,15 +182,16 @@ export function buildApp(db: DB, opts: AppOptions = {}) {
   const auth = new Auth(db, { secret: opts.auth?.secret ?? randomBytes(32).toString("hex"), ttlMinutes: opts.auth?.ttlMinutes ?? 120, now });
 
   /** The signed-in retailer or admin; 401 without a valid `Authorization: Bearer` token. */
-  const requireUser = (req: FastifyRequest): User => auth.verify(bearer(req.headers.authorization));
+  const requireUser = (req: FastifyRequest): Promise<User> => auth.verify(bearer(req.headers.authorization));
   /** The signed-in user if a valid token was sent, otherwise null. For reads: a bad token just means the public view. */
-  const optionalUser = (req: FastifyRequest): User | null => {
+  const optionalUser = async (req: FastifyRequest): Promise<User | null> => {
     const token = bearer(req.headers.authorization);
     if (!token) return null;
     try {
-      return auth.verify(token);
-    } catch {
-      return null;
+      return await auth.verify(token);
+    } catch (err) {
+      if (err instanceof ApiError) return null;
+      throw err;
     }
   };
 
@@ -186,6 +222,8 @@ export function buildApp(db: DB, opts: AppOptions = {}) {
 
   app.addHook("onSend", async (req, reply, payload) => {
     reply.headers(SECURITY_HEADERS);
+    // The /docs page (Swagger UI) runs its own same-origin scripts and uses inline styles.
+    if (req.url.startsWith("/docs")) reply.header("content-security-policy", DOCS_CSP);
     reply.header("x-request-id", req.id);
     if (req.protocol === "https") reply.header("strict-transport-security", "max-age=15552000; includeSubDomains");
     if (req.url.startsWith("/api/auth/")) reply.header("cache-control", "no-store");
@@ -214,42 +252,63 @@ export function buildApp(db: DB, opts: AppOptions = {}) {
 
   // Release holds past their time before any API read or write, so responses never show stale holds.
   app.addHook("onRequest", async (req) => {
-    if (req.url.startsWith("/api/") && !req.url.startsWith("/api/events")) svc.expireDue();
+    if (req.url.startsWith("/api/") && !req.url.startsWith("/api/events")) await svc.expireDue();
   });
 
   if (opts.sweepMs !== 0) {
-    const timer = setInterval(() => svc.expireDue(), opts.sweepMs ?? 30_000);
+    const timer = setInterval(() => svc.expireDue().catch((err) => app.log.error(err, "expiry sweep failed")), opts.sweepMs ?? 30_000);
     timer.unref();
     app.addHook("onClose", async () => clearInterval(timer));
   }
 
   // Old data cleanup: once at start, then on a timer. Counts are logged when anything was removed.
   if (opts.cleanupMs !== 0) {
-    const runCleanup = () => {
+    const runCleanup = async () => {
       try {
-        const removed = svc.cleanup();
+        const removed = await svc.cleanup();
         if (Object.values(removed).some((n) => n > 0)) app.log.info({ removed }, "cleanup: removed old data");
       } catch (err) {
         app.log.error(err, "cleanup failed");
       }
     };
-    app.addHook("onReady", async () => runCleanup());
-    const timer = setInterval(runCleanup, opts.cleanupMs ?? 60 * 60_000);
+    app.addHook("onReady", runCleanup);
+    const timer = setInterval(() => void runCleanup(), opts.cleanupMs ?? 60 * 60_000);
     timer.unref();
     app.addHook("onClose", async () => clearInterval(timer));
   }
 
+  /* ---------- OpenAPI docs at /docs, generated from the route schemas ---------- */
+
+  app.register(swagger, {
+    openapi: {
+      info: { title: "StockPulse API", version: VERSION, description: "Store inventory, pickup reservations and analytics. All stores, products and stock are sample demo data. Responses are `{ data, meta? }` or `{ error: { code, message, details } }`." },
+      tags: [...new Set(Object.values(ROUTE_DOCS).map(([tag]) => tag))].map((name) => ({ name })),
+      components: { securitySchemes: { bearerAuth: { type: "http", scheme: "bearer", description: "Token from POST /api/auth/login" } } },
+    },
+  });
+  app.register(swaggerUi, { routePrefix: "/docs" });
+
   // Routes live in a child scope registered after the rate limiter, so its per-route limits apply.
   app.register(async (app) => {
+    app.addHook("onRoute", (route) => {
+      const methods = Array.isArray(route.method) ? route.method : [route.method];
+      const doc = ROUTE_DOCS[`${methods[0]} ${route.url}`];
+      if (!doc) return;
+      const [tag, summary, signedIn] = doc;
+      route.schema = { ...route.schema, tags: [tag], summary, ...(signedIn && { security: [{ bearerAuth: [] }] }) };
+    });
+
     /* ---------- system ---------- */
 
     app.get("/", async () =>
       ok({
         name: "StockPulse API",
         description: "Store inventory, pickup reservations and analytics. All stores, products and stock are sample demo data.",
+        version: VERSION,
         docs: "https://github.com/katrine-daniel/stockpulse/blob/main/docs/API.md",
+        openapi: "/docs",
         endpoints: [
-          "GET /health",
+          "GET /health", "GET /docs",
           "POST /api/auth/login", "GET /api/auth/me",
           "GET /api/products", "GET /api/products/search", "GET /api/products/:id",
           "GET /api/stores", "GET /api/stores/:id",
@@ -265,8 +324,9 @@ export function buildApp(db: DB, opts: AppOptions = {}) {
 
     app.get("/health", { config: { rateLimit: false } }, async (_req, reply) => {
       try {
-        db.prepare("SELECT 1").get();
-        return ok({ status: "ok", database: "ok", schemaVersion: SCHEMA_VERSION, dataKind: "sample", seededAt: svc.meta("seeded_at"), uptimeSeconds: Math.round((Date.now() - started) / 1000) });
+        await db.get("SELECT 1 AS ok");
+        // databaseType says which kind is in use; the connection URL is never shown.
+        return ok({ status: "ok", database: "ok", databaseType: db.kind, schemaVersion: SCHEMA_VERSION, version: VERSION, dataKind: "sample", seededAt: await svc.meta("seeded_at"), uptimeSeconds: Math.round((Date.now() - started) / 1000) });
       } catch {
         return reply.code(503).send({ error: { code: "database_unavailable", message: "The database is not reachable." } });
       }
@@ -276,18 +336,18 @@ export function buildApp(db: DB, opts: AppOptions = {}) {
 
     app.post("/api/auth/login", { config: { rateLimit: loginLimit }, schema: { body: loginBody, querystring: NO_QUERY } }, async (req) => {
       const { email, password } = req.body as { email: string; password: string };
-      const r = auth.login(email, password);
+      const r = await auth.login(email, password);
       return ok({ token: r.token, tokenType: "Bearer", expiresAt: r.expiresAt, user: r.user });
     });
 
-    app.get("/api/auth/me", { schema: { querystring: NO_QUERY } }, async (req) => ok(requireUser(req)));
+    app.get("/api/auth/me", { schema: { querystring: NO_QUERY } }, async (req) => ok(await requireUser(req)));
 
     /* ---------- products ---------- */
 
     app.get("/api/products", { schema: { querystring: { type: "object", additionalProperties: false, properties: { category: { type: "string", maxLength: 40 } } } } }, async (req) => {
       const { category } = req.query as { category?: string };
-      const rows = svc.listProducts(category);
-      const stock = db.prepare("SELECT product_id, SUM(qty) AS total, SUM(qty > 0) AS stores FROM inventory GROUP BY product_id").all() as { product_id: string; total: number; stores: number }[];
+      const rows = await svc.listProducts(category);
+      const stock = await db.all<{ product_id: string; total: number; stores: number }>("SELECT product_id, SUM(qty) AS total, SUM(CASE WHEN qty > 0 THEN 1 ELSE 0 END) AS stores FROM inventory GROUP BY product_id");
       const byId = new Map(stock.map((s) => [s.product_id, s]));
       return ok(rows.map((r) => ({ ...product(r), totalQty: byId.get(r.id)?.total ?? 0, storesInStock: byId.get(r.id)?.stores ?? 0 })), { count: rows.length, dataKind: "sample" });
     });
@@ -314,7 +374,7 @@ export function buildApp(db: DB, opts: AppOptions = {}) {
       async (req) => {
         const q = req.query as { q?: string; category?: string; inStock?: boolean; lat?: number; lng?: number; sort?: string; limit: number };
         if ((q.lat === undefined) !== (q.lng === undefined)) throw badRequest("invalid_location", "Send both lat and lng, or neither.");
-        const { results, didYouMean } = svc.search(q);
+        const { results, didYouMean } = await svc.search(q);
         return ok(results, { count: results.length, query: q.q ?? "", didYouMean });
       },
     );
@@ -322,10 +382,10 @@ export function buildApp(db: DB, opts: AppOptions = {}) {
     app.get("/api/products/:id", { schema: { params: { type: "object", properties: { id: ID } }, querystring: { type: "object", additionalProperties: false, properties: { lat: LAT, lng: LNG } } } }, async (req) => {
       const { id } = req.params as { id: string };
       const { lat, lng } = req.query as { lat?: number; lng?: number };
-      const p = svc.getProduct(id);
-      const stores = svc.listStores();
+      const p = await svc.getProduct(id);
+      const stores = await svc.listStores();
       const here = lat !== undefined && lng !== undefined ? { lat, lng } : null;
-      const availability = svc.listInventory({ productId: id }).map((r) => {
+      const availability = (await svc.listInventory({ productId: id })).map((r) => {
         const s = stores.find((x) => x.id === r.store_id)!;
         return { inventoryId: r.id, storeId: r.store_id, storeName: s.name, area: s.area, qty: r.qty, updatedAt: r.updated_at, distanceKm: here ? distanceKm(here, s) : null };
       });
@@ -337,8 +397,10 @@ export function buildApp(db: DB, opts: AppOptions = {}) {
 
     app.get("/api/stores", { schema: { querystring: { type: "object", additionalProperties: false, properties: { lat: LAT, lng: LNG } } } }, async (req) => {
       const { lat, lng } = req.query as { lat?: number; lng?: number };
-      const summary = db.prepare("SELECT store_id, SUM(qty > 0) AS in_stock, SUM(qty) AS units, MAX(updated_at) AS last_update FROM inventory GROUP BY store_id").all() as { store_id: string; in_stock: number; units: number; last_update: string }[];
-      const rows = svc.listStores().map((s) => {
+      const summary = await db.all<{ store_id: string; in_stock: number; units: number; last_update: string }>(
+        "SELECT store_id, SUM(CASE WHEN qty > 0 THEN 1 ELSE 0 END) AS in_stock, SUM(qty) AS units, MAX(updated_at) AS last_update FROM inventory GROUP BY store_id",
+      );
+      const rows = (await svc.listStores()).map((s) => {
         const sum = summary.find((x) => x.store_id === s.id);
         return { ...store(s), distanceKm: lat !== undefined && lng !== undefined ? distanceKm({ lat, lng }, s) : null, itemsInStock: sum?.in_stock ?? 0, unitsOnHand: sum?.units ?? 0, lastUpdate: sum?.last_update ?? null };
       });
@@ -348,34 +410,34 @@ export function buildApp(db: DB, opts: AppOptions = {}) {
 
     app.get("/api/stores/:id", { schema: { querystring: NO_QUERY, params: { type: "object", properties: { id: ID } } } }, async (req) => {
       const { id } = req.params as { id: string };
-      const s = svc.getStore(id);
-      return ok({ ...store(s), inventory: svc.listInventory({ storeId: id }).map(inventory) });
+      const s = await svc.getStore(id);
+      return ok({ ...store(s), inventory: (await svc.listInventory({ storeId: id })).map(inventory) });
     });
 
     /* ---------- inventory ---------- */
 
     app.get("/api/inventory", { schema: { querystring: { type: "object", additionalProperties: false, properties: { storeId: ID, productId: ID } } } }, async (req) => {
-      const rows = svc.listInventory(req.query as { storeId?: string; productId?: string }).map(inventory);
+      const rows = (await svc.listInventory(req.query as { storeId?: string; productId?: string })).map(inventory);
       return ok(rows, { count: rows.length });
     });
 
     app.get("/api/inventory/:productId", { schema: { querystring: NO_QUERY, params: { type: "object", properties: { productId: ID } } } }, async (req) => {
       const { productId } = req.params as { productId: string };
-      return ok(svc.listInventory({ productId }).map(inventory));
+      return ok((await svc.listInventory({ productId })).map(inventory));
     });
 
     app.patch("/api/inventory/:id", { schema: { querystring: NO_QUERY, params: { type: "object", properties: { id: { type: "integer", minimum: 1 } } }, body: inventoryPatch } }, async (req) => {
-      const user = requireUser(req);
+      const user = await requireUser(req);
       const { id } = req.params as { id: number };
-      assertStoreAccess(user, svc.getInventory(id).store_id);
-      return ok(svc.updateInventory(id, req.body as Parameters<Services["updateInventory"]>[1]));
+      assertStoreAccess(user, (await svc.getInventory(id)).store_id);
+      return ok(await svc.updateInventory(id, req.body as Parameters<Services["updateInventory"]>[1]));
     });
 
     app.get(
       "/api/movements",
       { schema: { querystring: { type: "object", additionalProperties: false, properties: { productId: ID, storeId: ID, days: { type: "integer", minimum: 1, maximum: 90, default: 7 }, limit: { type: "integer", minimum: 1, maximum: 5000, default: 1000 } } } } },
       async (req) => {
-        const rows = svc.listMovements(req.query as { productId?: string; storeId?: string; days: number; limit: number });
+        const rows = await svc.listMovements(req.query as { productId?: string; storeId?: string; days: number; limit: number });
         return ok(rows, { count: rows.length });
       },
     );
@@ -393,14 +455,14 @@ export function buildApp(db: DB, opts: AppOptions = {}) {
       const input = { storeId: b.storeId, items: b.items ?? [{ productId: b.productId!, qty: b.qty ?? 1 }], customer: b.customer, pickupSlot: b.pickupSlot };
       const clientId = clientIdOf(req);
       try {
-        const r = svc.createReservation(input, key, clientId);
+        const r = await svc.createReservation(input, key, clientId);
         if (r.replayed) reply.header("Idempotent-Replayed", "true");
         // Only the caller who sent this request and key gets this answer, so it shows every detail.
         const body = r.body as { data?: Parameters<typeof forViewer>[0] };
         return reply.code(r.status).send(r.status === 201 && body.data ? ok({ ...body.data, redacted: false }) : r.body);
       } catch (err) {
         // Remember stock failures under the key too, so a retry gets the same answer.
-        if (err instanceof ApiError && err.status === 409) svc.rememberFailure(key, input, clientId, err);
+        if (err instanceof ApiError && err.status === 409) await svc.rememberFailure(key, input, clientId, err);
         throw err;
       }
     });
@@ -411,24 +473,24 @@ export function buildApp(db: DB, opts: AppOptions = {}) {
       async (req) => {
         const q = req.query as { mine?: boolean; storeId?: string; status?: string; limit: number };
         const clientId = q.mine ? clientIdOf(req, true) : clientIdOf(req);
-        const user = optionalUser(req);
-        const rows = svc.listReservations({ ...q, clientId, mineOnly: q.mine }).map((r) => forViewer(r, user));
+        const user = await optionalUser(req);
+        const rows = (await svc.listReservations({ ...q, clientId, mineOnly: q.mine })).map((r) => forViewer(r, user));
         return ok(rows, { count: rows.length });
       },
     );
 
     app.get("/api/reservations/:id", { schema: { querystring: NO_QUERY, params: { type: "object", properties: { id: ID } } } }, async (req) =>
-      ok(forViewer(svc.getReservation((req.params as { id: string }).id, clientIdOf(req)), optionalUser(req))),
+      ok(forViewer(await svc.getReservation((req.params as { id: string }).id, clientIdOf(req)), await optionalUser(req))),
     );
 
     app.patch(
       "/api/reservations/:id",
       { schema: { querystring: NO_QUERY, params: { type: "object", properties: { id: ID } }, body: { type: "object", required: ["status"], additionalProperties: false, properties: { status: { type: "string", enum: ["Ready", "Completed"] } } } } },
       async (req) => {
-        const user = requireUser(req);
+        const user = await requireUser(req);
         const { id } = req.params as { id: string };
-        assertStoreAccess(user, svc.getReservation(id).storeId);
-        return ok(forViewer(svc.setReservationStatus(id, (req.body as { status: "Ready" | "Completed" }).status, clientIdOf(req)), user));
+        assertStoreAccess(user, (await svc.getReservation(id)).storeId);
+        return ok(forViewer(await svc.setReservationStatus(id, (req.body as { status: "Ready" | "Completed" }).status, clientIdOf(req)), user));
       },
     );
 
@@ -436,46 +498,46 @@ export function buildApp(db: DB, opts: AppOptions = {}) {
     app.delete("/api/reservations/:id", { schema: { querystring: NO_QUERY, params: { type: "object", properties: { id: ID } } } }, async (req) => {
       const { id } = req.params as { id: string };
       const clientId = clientIdOf(req);
-      const r = svc.getReservation(id, clientId);
+      const r = await svc.getReservation(id, clientId);
       let user: User | null = null;
       if (!r.mine) {
         const token = bearer(req.headers.authorization);
         if (!token) throw unauthorized("Only the shopper who made this reservation, or a signed-in retailer for its store, can cancel it.");
-        user = auth.verify(token);
+        user = await auth.verify(token);
         assertStoreAccess(user, r.storeId);
       }
-      return ok(forViewer(svc.releaseReservation(id, "Cancelled", clientId), user));
+      return ok(forViewer(await svc.releaseReservation(id, "Cancelled", clientId), user));
     });
 
     /* ---------- notifications ---------- */
 
-    app.get("/api/notifications", { schema: { querystring: NO_QUERY } }, async (req) => ok(svc.listNotifications(clientIdOf(req, true))));
+    app.get("/api/notifications", { schema: { querystring: NO_QUERY } }, async (req) => ok(await svc.listNotifications(clientIdOf(req, true))));
 
     app.post("/api/notifications", { config: { rateLimit: writeLimit }, schema: { body: { type: "object", required: ["productId"], additionalProperties: false, properties: { productId: ID } }, querystring: NO_QUERY } }, async (req, reply) =>
-      reply.code(201).send(ok(svc.subscribe(clientIdOf(req, true), (req.body as { productId: string }).productId))),
+      reply.code(201).send(ok(await svc.subscribe(clientIdOf(req, true), (req.body as { productId: string }).productId))),
     );
 
     app.delete("/api/notifications/:id", { schema: { querystring: NO_QUERY, params: { type: "object", properties: { id: { type: "integer", minimum: 1 } } } } }, async (req, reply) => {
-      svc.unsubscribe(clientIdOf(req, true), (req.params as { id: number }).id);
+      await svc.unsubscribe(clientIdOf(req, true), (req.params as { id: number }).id);
       return reply.code(204).send();
     });
 
     /* ---------- analytics ---------- */
 
-    const scopeIds = (storeId?: string) => {
-      if (!storeId || storeId === "all") return svc.listStores().map((s) => s.id);
-      svc.getStore(storeId);
+    const scopeIds = async (storeId?: string) => {
+      if (!storeId || storeId === "all") return (await svc.listStores()).map((s) => s.id);
+      await svc.getStore(storeId);
       return [storeId];
     };
 
     app.get("/api/analytics", { schema: { querystring: { type: "object", additionalProperties: false, properties: { storeId: STORE_SCOPE } } } }, async (req) => {
-      const ids = scopeIds((req.query as { storeId?: string }).storeId);
-      return ok(computeAnalytics(svc.snapshot(), ids, now()), { dataKind: "sample", generatedAt: new Date(now()).toISOString() });
+      const ids = await scopeIds((req.query as { storeId?: string }).storeId);
+      return ok(computeAnalytics(await svc.snapshot(), ids, now()), { dataKind: "sample", generatedAt: new Date(now()).toISOString() });
     });
 
     app.get("/api/analytics/stockouts", { schema: { querystring: { type: "object", additionalProperties: false, properties: { storeId: STORE_SCOPE } } } }, async (req) => {
-      const ids = scopeIds((req.query as { storeId?: string }).storeId);
-      return ok(computeStockouts(svc.snapshot(30), ids, now()), { dataKind: "sample", generatedAt: new Date(now()).toISOString(), note: "Lost sales are estimates from each item's recent sales rate." });
+      const ids = await scopeIds((req.query as { storeId?: string }).storeId);
+      return ok(computeStockouts(await svc.snapshot(30), ids, now()), { dataKind: "sample", generatedAt: new Date(now()).toISOString(), note: "Lost sales are estimates from each item's recent sales rate." });
     });
 
     /* ---------- live updates (Server-Sent Events) ---------- */

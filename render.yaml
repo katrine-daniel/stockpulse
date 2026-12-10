@@ -1,15 +1,15 @@
 # Render Blueprint for the StockPulse API (Dashboard → New → Blueprint → pick this repo).
 #
-# The SQLite database lives on a persistent disk mounted at /var/data. Render only offers
-# persistent disks on paid instance types, so this uses the "starter" plan.
-# Free option: change plan to "free" and delete the `disk` block. The API still works, but the
-# database is wiped on every deploy and restart and is re-seeded with sample data on startup.
+# Free setup: Render's free web service has no persistent disk (local files are lost on every
+# restart and deploy), so the data lives in a free hosted PostgreSQL database (Neon or Supabase).
+# After creating the Blueprint, paste the database's connection string into DATABASE_URL.
+# Step-by-step instructions: README → "Deployment (free)".
 
 services:
   - type: web
     name: stockpulse-api
     runtime: node
-    plan: starter
+    plan: free
     region: singapore
     branch: main
     buildCommand: npm ci --omit=dev
@@ -21,8 +21,11 @@ services:
         value: "24"
       - key: HOST
         value: 0.0.0.0
-      - key: DB_PATH
-        value: /var/data/stockpulse.db
+      # PostgreSQL connection string from Neon or Supabase, e.g.
+      # postgresql://user:password@host/dbname?sslmode=require
+      # Not stored in this file: Render asks for it when the Blueprint is created.
+      - key: DATABASE_URL
+        sync: false
       - key: CORS_ORIGINS
         value: https://katrine-daniel.github.io
       - key: HOLD_MINUTES
@@ -38,6 +41,7 @@ services:
         value: "10"
       - key: LOG_LEVEL
         value: info
+      # Seeds sample demo data the first time (empty database only; existing data is kept).
       - key: SEED_ON_START
         value: "true"
       # Signs retailer sign-in tokens; Render generates a random value once.
@@ -48,7 +52,3 @@ services:
       # Public demo-only password of the sample accounts (shown in the app).
       - key: DEMO_PASSWORD
         value: stockpulse-demo
-    disk:
-      name: stockpulse-data
-      mountPath: /var/data
-      sizeGB: 1

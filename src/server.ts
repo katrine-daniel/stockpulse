@@ -1,5 +1,5 @@
 import { loadConfig, type Config } from "./config.ts";
-import { openDb } from "./db.ts";
+import { openDatabase, type Database } from "./db/index.ts";
 import { seedIfEmpty } from "./seed.ts";
 import { buildApp } from "./app.ts";
 import { seedDemoUsers } from "./auth.ts";
@@ -13,11 +13,21 @@ try {
   console.error(`Invalid configuration: ${e instanceof Error ? e.message : String(e)}`);
   process.exit(1);
 }
-const db = openDb(config.dbPath);
+
+let db: Database;
+try {
+  db = await openDatabase(config);
+} catch (e) {
+  // The message names what failed (e.g. host not found, password rejected) but never the URL itself.
+  console.error(`Could not open the database: ${e instanceof Error ? e.message : String(e)}`);
+  process.exit(1);
+}
+console.log(db.kind === "postgres" ? "Database: PostgreSQL (DATABASE_URL)." : `Database: SQLite at ${config.dbPath}.`);
+
 if (config.seedOnStart) {
-  const seeded = seedIfEmpty(db);
+  const seeded = await seedIfEmpty(db);
   if (seeded) console.log(`Empty database: seeded ${seeded.stores} stores and ${seeded.products} products of sample demo data.`);
-  const users = seedDemoUsers(db, config.demoPassword);
+  const users = await seedDemoUsers(db, config.demoPassword);
   if (users.created || users.updated) console.log(`Demo sign-in accounts: ${users.created} created, ${users.updated} updated (demo only).`);
 }
 
@@ -32,7 +42,7 @@ const app = buildApp(db, { logger: { level: config.logLevel }, corsOrigins: conf
 for (const signal of ["SIGINT", "SIGTERM"] as const) {
   process.once(signal, async () => {
     await app.close();
-    db.close();
+    await db.close();
     process.exit(0);
   });
 }

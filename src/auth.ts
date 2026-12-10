@@ -3,8 +3,7 @@
  * Only node:crypto is used, so there is no extra dependency to audit.
  */
 import { createHmac, randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
-import type { DB } from "./db.ts";
-import { tx } from "./db.ts";
+import type { Database } from "./db/index.ts";
 import { ApiError } from "./errors.ts";
 
 export type Role = "admin" | "retailer";
@@ -81,12 +80,12 @@ export interface AuthOptions {
 }
 
 export class Auth {
-  readonly db: DB;
+  readonly db: Database;
   readonly ttlMinutes: number;
   private readonly secret: string;
   private readonly now: () => number;
 
-  constructor(db: DB, opts: AuthOptions) {
+  constructor(db: Database, opts: AuthOptions) {
     if (opts.secret.length < 16) throw new Error("The auth secret must be at least 16 characters.");
     this.db = db;
     this.secret = opts.secret;
@@ -107,7 +106,7 @@ export class Auth {
   }
 
   /** Returns the signed-in user, or throws 401 for a missing, tampered or expired token. */
-  verify(token: string | undefined): User {
+  async verify(token: string | undefined): Promise<User> {
     if (!token) throw unauthorized();
     const [body, sig, extra] = token.split(".");
     if (!body || !sig || extra !== undefined) throw unauthorized("Your sign-in is not valid. Please sign in again.");
@@ -122,14 +121,15 @@ export class Auth {
     }
     if (typeof payload.exp !== "number" || payload.exp * 1000 <= this.now()) throw unauthorized("Your sign-in has expired. Please sign in again.");
     // The account must still exist with the same role and store (e.g. not deleted since sign-in).
-    const row = this.db.prepare("SELECT * FROM users WHERE id = ?").get(payload.sub) as unknown as UserRow | undefined;
+    if (!Number.isInteger(payload.sub)) throw unauthorized("Your sign-in is not valid. Please sign in again.");
+    const row = await this.db.get<UserRow>("SELECT * FROM users WHERE id = ?", payload.sub);
     if (!row || row.role !== payload.role || row.store_id !== payload.storeId) throw unauthorized("Your account changed. Please sign in again.");
     return toUser(row);
   }
 
   /** Email + password → token. Any failure is the same generic 401, so it doesn't reveal which accounts exist. */
-  login(email: string, password: string) {
-    const row = this.db.prepare("SELECT * FROM users WHERE email = ?").get(email.trim().toLowerCase()) as unknown as UserRow | undefined;
+  async login(email: string, password: string) {
+    const row = await this.db.get<UserRow>("SELECT * FROM users WHERE email = ?", email.trim().toLowerCase());
     dummyHash ??= hashPassword(randomBytes(12).toString("hex"));
     const ok = verifyPassword(password, row?.password_hash ?? dummyHash);
     if (!ok || !row) throw new ApiError(401, "invalid_credentials", "Email or password is incorrect.");
@@ -162,23 +162,24 @@ export const demoRetailerEmail = (storeId: string) => `retailer.${storeId}@stock
  * Creates the demo accounts (sample data): one admin for all stores and one retailer per store.
  * Idempotent: existing accounts are kept, and only re-hashed if the demo password changed.
  */
-export function seedDemoUsers(db: DB, password: string, now = Date.now()) {
-  const storeIds = (db.prepare("SELECT id FROM stores ORDER BY id").all() as { id: string }[]).map((s) => s.id);
+export async function seedDemoUsers(db: Database, password: string, now = Date.now()) {
+  const storeIds = (await db.all<{ id: string }>("SELECT id FROM stores ORDER BY id")).map((s) => s.id);
   const accounts: { email: string; role: Role; storeId: string | null }[] = [
     { email: DEMO_ADMIN_EMAIL, role: "admin", storeId: null },
     ...storeIds.map((id) => ({ email: demoRetailerEmail(id), role: "retailer" as const, storeId: id })),
   ];
   let created = 0;
   let updated = 0;
-  tx(db, () => {
+  await db.transaction(async () => {
     for (const a of accounts) {
-      const row = db.prepare("SELECT password_hash FROM users WHERE email = ?").get(a.email) as { password_hash: string } | undefined;
+      const row = await db.get<{ password_hash: string }>("SELECT password_hash FROM users WHERE email = ?", a.email);
       if (!row) {
-        db.prepare("INSERT INTO users (email, password_hash, role, store_id, created_at) VALUES (?, ?, ?, ?, ?)")
-          .run(a.email, hashPassword(password), a.role, a.storeId, new Date(now).toISOString());
-        created++;
+        // ON CONFLICT: two servers starting at once against the same database create each account once.
+        const res = await db.run("INSERT INTO users (email, password_hash, role, store_id, created_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING",
+          a.email, hashPassword(password), a.role, a.storeId, new Date(now).toISOString());
+        created += res.changes;
       } else if (!verifyPassword(password, row.password_hash)) {
-        db.prepare("UPDATE users SET password_hash = ? WHERE email = ?").run(hashPassword(password), a.email);
+        await db.run("UPDATE users SET password_hash = ? WHERE email = ?", hashPassword(password), a.email);
         updated++;
       }
     }

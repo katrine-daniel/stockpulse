@@ -1,24 +1,26 @@
-// End-to-end API flows: the journeys the app depends on, run through real HTTP routes and SQLite.
+// End-to-end API flows: the journeys the app depends on, run through real HTTP routes and a real
+// database (SQLite, or PostgreSQL when TEST_DATABASE_URL is set).
 // login → restock → shopper sees stock → reserve → cancel → stock restored, and the alert that
 // fires on restock (checked on the live event stream too).
 import { test, describe, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
-import { openDb, type DB } from "../src/db.ts";
+import type { Database } from "../src/db/index.ts";
+import { openTestDb } from "./helpers/db.ts";
 import { seed } from "../src/seed.ts";
 import { buildApp } from "../src/app.ts";
 import { DEMO_ADMIN_EMAIL, demoRetailerEmail, seedDemoUsers } from "../src/auth.ts";
 
 const PASSWORD = "flow-test-password";
-let db: DB;
+let db: Database;
 let app: ReturnType<typeof buildApp>;
 
 const shopper = { "x-client-id": "flow-shopper-0001" };
 const otherShopper = { "x-client-id": "flow-shopper-0002" };
 
-const qtyOf = (store: string, product: string) =>
-  (db.prepare("SELECT qty FROM inventory WHERE store_id = ? AND product_id = ?").get(store, product) as { qty: number }).qty;
-const invId = (store: string, product: string) =>
-  (db.prepare("SELECT id FROM inventory WHERE store_id = ? AND product_id = ?").get(store, product) as { id: number }).id;
+const qtyOf = async (store: string, product: string) =>
+  ((await db.get("SELECT qty FROM inventory WHERE store_id = ? AND product_id = ?", store, product)) as { qty: number }).qty;
+const invId = async (store: string, product: string) =>
+  ((await db.get("SELECT id FROM inventory WHERE store_id = ? AND product_id = ?", store, product)) as { id: number }).id;
 
 async function login(email: string) {
   const res = await app.inject({ method: "POST", url: "/api/auth/login", payload: { email, password: PASSWORD } });
@@ -69,17 +71,17 @@ async function openStream(baseUrl: string, clientId: string) {
   return { events, waitFor, close: async () => { ctrl.abort(); await pump; } };
 }
 
-beforeEach(() => {
-  db = openDb(":memory:");
+beforeEach(async () => {
+  db = await openTestDb();
   // The event stream needs a real server, so these tests run on the real clock.
   const now = Date.now();
-  seed(db, now);
-  seedDemoUsers(db, PASSWORD, now);
+  await seed(db, now);
+  await seedDemoUsers(db, PASSWORD, now);
   app = buildApp(db, { now: () => Date.now(), sweepMs: 0, holdMinutes: 120, auth: { secret: "flow-test-secret-long-enough-123", ttlMinutes: 60 }, rateLimit: false });
 });
 afterEach(async () => {
   await app.close();
-  db.close();
+  await db.close();
 });
 
 describe("critical flows", () => {
@@ -90,11 +92,11 @@ describe("critical flows", () => {
     assert.equal(outSearch.length, 0, "not offered while out of stock");
 
     // A shopper can't restock, and a retailer only for their own store.
-    const id = invId("s1", "p08");
+    const id = await invId("s1", "p08");
     assert.equal((await app.inject({ method: "PATCH", url: `/api/inventory/${id}`, headers: shopper, payload: { delta: 6, reason: "restock" } })).statusCode, 401);
     const s2 = await login(demoRetailerEmail("s2"));
     assert.equal((await app.inject({ method: "PATCH", url: `/api/inventory/${id}`, headers: s2, payload: { delta: 6, reason: "restock" } })).statusCode, 403);
-    assert.equal(qtyOf("s1", "p08"), 0);
+    assert.equal(await qtyOf("s1", "p08"), 0);
 
     const s1 = await login(demoRetailerEmail("s1"));
     const restock = await app.inject({ method: "PATCH", url: `/api/inventory/${id}`, headers: s1, payload: { delta: 6, reason: "restock" } });
@@ -129,7 +131,7 @@ describe("critical flows", () => {
     assert.equal(cancel.json().data.status, "Cancelled");
     assert.equal((await shelf("p08")).s1, 6);
     assert.equal((await app.inject({ method: "DELETE", url: `/api/reservations/${order.id}`, headers: shopper })).statusCode, 409);
-    assert.equal(qtyOf("s1", "p08"), 6);
+    assert.equal(await qtyOf("s1", "p08"), 6);
 
     // The movement log tells the same story.
     const since = restock.json().data.movement.at as string;
@@ -151,7 +153,7 @@ describe("critical flows", () => {
     const other = await openStream(base, otherShopper["x-client-id"]);
     try {
       const admin = await login(DEMO_ADMIN_EMAIL);
-      const restock = await app.inject({ method: "PATCH", url: `/api/inventory/${invId("s3", "p08")}`, headers: admin, payload: { delta: 4, reason: "restock" } });
+      const restock = await app.inject({ method: "PATCH", url: `/api/inventory/${await invId("s3", "p08")}`, headers: admin, payload: { delta: 4, reason: "restock" } });
       assert.equal(restock.statusCode, 200);
 
       // Everyone sees the stock change; only the subscriber gets the alert.
@@ -172,7 +174,7 @@ describe("critical flows", () => {
 
       // A second restock doesn't fire it again.
       const before = mine.events.filter((e) => e.type === "notification").length;
-      await app.inject({ method: "PATCH", url: `/api/inventory/${invId("s1", "p08")}`, headers: admin, payload: { delta: 2, reason: "restock" } });
+      await app.inject({ method: "PATCH", url: `/api/inventory/${await invId("s1", "p08")}`, headers: admin, payload: { delta: 2, reason: "restock" } });
       await mine.waitFor((e) => e.type === "inventory" && (e.inventory as { storeId: string }).storeId === "s1");
       assert.equal(mine.events.filter((e) => e.type === "notification").length, before);
     } finally {
@@ -183,9 +185,9 @@ describe("critical flows", () => {
 
   test("a retailer runs a pickup from reserved to collected; stock stays sold", async () => {
     const s4 = await login(demoRetailerEmail("s4"));
-    await app.inject({ method: "PATCH", url: `/api/inventory/${invId("s4", "p07")}`, headers: s4, payload: { qty: 10 } });
+    await app.inject({ method: "PATCH", url: `/api/inventory/${await invId("s4", "p07")}`, headers: s4, payload: { qty: 10 } });
     const order = (await app.inject({ method: "POST", url: "/api/reservations", headers: { ...shopper, "idempotency-key": "flow-pickup-0001" }, payload: { storeId: "s4", productId: "p07", qty: 3, customer: "Kabir" } })).json().data;
-    assert.equal(qtyOf("s4", "p07"), 7);
+    assert.equal(await qtyOf("s4", "p07"), 7);
 
     const s5 = await login(demoRetailerEmail("s5"));
     assert.equal((await app.inject({ method: "PATCH", url: `/api/reservations/${order.id}`, headers: s5, payload: { status: "Ready" } })).statusCode, 403);
@@ -196,6 +198,6 @@ describe("critical flows", () => {
     const mine = (await app.inject({ url: "/api/reservations?mine=true", headers: shopper })).json().data as { id: string; status: string }[];
     assert.deepEqual(mine.map((o) => [o.id, o.status]), [[order.id, "Completed"]]);
     assert.equal((await app.inject({ method: "DELETE", url: `/api/reservations/${order.id}`, headers: shopper })).statusCode, 409);
-    assert.equal(qtyOf("s4", "p07"), 7);
+    assert.equal(await qtyOf("s4", "p07"), 7);
   });
 });

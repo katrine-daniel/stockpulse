@@ -46,6 +46,17 @@ describe("server configuration", () => {
     for (const [env, message] of bad) assert.throws(() => loadConfig(env), message, JSON.stringify(env));
   });
 
+  test("DATABASE_URL selects PostgreSQL; empty means SQLite; a bad value is refused without repeating it", () => {
+    assert.equal(loadConfig({}).databaseUrl, null);
+    assert.equal(loadConfig({ DATABASE_URL: "  " }).databaseUrl, null);
+    const url = "postgresql://app:s3cret-pass@ep-example-123.eu-central-1.aws.neon.tech/stockpulse?sslmode=require";
+    assert.equal(loadConfig({ DATABASE_URL: ` ${url} ` }).databaseUrl, url);
+    assert.equal(loadConfig({ DATABASE_URL: "postgres://localhost/stockpulse" }).databaseUrl, "postgres://localhost/stockpulse");
+    for (const bad of ["mysql://app:s3cret-pass@db.example.com/x", "s3cret-pass", "postgresql:///no-host"]) {
+      assert.throws(() => loadConfig({ DATABASE_URL: bad }), (e: Error) => /DATABASE_URL must be a PostgreSQL connection URL/.test(e.message) && !e.message.includes("s3cret") && !e.message.includes("no-host"), bad);
+    }
+  });
+
   test("the server exits at once with a readable message when a value is invalid", () => {
     const server = fileURLToPath(new URL("../src/server.ts", import.meta.url));
     const run = spawnSync(process.execPath, [server], { env: { ...process.env, LOG_LEVEL: "loud", PORT: "3199" }, encoding: "utf8", timeout: 15_000 });

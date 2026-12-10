@@ -1,8 +1,14 @@
-import { DatabaseSync } from "node:sqlite";
+/**
+ * SQLite adapter (node:sqlite): the default database for local development and tests, no
+ * service or account needed. node:sqlite is synchronous; this wraps it in the async Database
+ * interface and runs transactions one at a time (a queue), so concurrent requests can't
+ * interleave statements inside each other's transactions.
+ */
+import { DatabaseSync, type SQLInputValue } from "node:sqlite";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
-
-export type DB = DatabaseSync;
+import type { Database, Param, RunResult } from "./types.ts";
 
 /**
  * Schema migrations, applied in order and tracked with SQLite's `user_version`.
@@ -156,36 +162,105 @@ const MIGRATIONS: { version: number; name: string; sql: string }[] = [
   },
 ];
 
-export const SCHEMA_VERSION = MIGRATIONS.at(-1)!.version;
+export const SQLITE_SCHEMA_VERSION = MIGRATIONS.at(-1)!.version;
 
-export function migrate(db: DB) {
+const RETURNING = /\bRETURNING\b/i;
+
+export class SqliteDatabase implements Database {
+  readonly kind = "sqlite" as const;
+  /** The underlying node:sqlite connection (SQLite-only tests use it for PRAGMA and query plans). */
+  readonly raw: DatabaseSync;
+  private readonly inTx = new AsyncLocalStorage<true>();
+  /** Settles when the transaction holding the lock (and those queued before it) has finished. */
+  private queue: Promise<void> = Promise.resolve();
+  private locked = false;
+
+  constructor(raw: DatabaseSync) {
+    this.raw = raw;
+  }
+
+  /** Statements outside a transaction wait while another request's transaction is open. */
+  private async ready() {
+    if (this.inTx.getStore()) return;
+    while (this.locked) await this.queue;
+  }
+
+  async all<T>(sql: string, ...params: Param[]): Promise<T[]> {
+    await this.ready();
+    return this.raw.prepare(sql).all(...(params as SQLInputValue[])) as T[];
+  }
+
+  async get<T>(sql: string, ...params: Param[]): Promise<T | undefined> {
+    await this.ready();
+    return this.raw.prepare(sql).get(...(params as SQLInputValue[])) as T | undefined;
+  }
+
+  async run<T>(sql: string, ...params: Param[]): Promise<RunResult<T>> {
+    await this.ready();
+    const stmt = this.raw.prepare(sql);
+    if (RETURNING.test(sql)) {
+      const rows = stmt.all(...(params as SQLInputValue[])) as T[];
+      return { changes: rows.length, rows };
+    }
+    return { changes: Number(stmt.run(...(params as SQLInputValue[])).changes), rows: [] };
+  }
+
+  async exec(sql: string) {
+    await this.ready();
+    this.raw.exec(sql);
+  }
+
+  async transaction<T>(fn: () => Promise<T>): Promise<T> {
+    if (this.inTx.getStore()) return fn();
+    const previous = this.queue;
+    let release!: () => void;
+    this.queue = new Promise<void>((r) => (release = r));
+    await previous;
+    this.locked = true;
+    try {
+      this.raw.exec("BEGIN IMMEDIATE");
+      try {
+        const result = await this.inTx.run(true, fn);
+        this.raw.exec("COMMIT");
+        return result;
+      } catch (err) {
+        this.raw.exec("ROLLBACK");
+        throw err;
+      }
+    } finally {
+      this.locked = false;
+      release();
+    }
+  }
+
+  async close() {
+    await this.ready();
+    if (this.raw.isOpen) this.raw.close();
+  }
+}
+
+/** Applies pending migrations, tracked with SQLite's `user_version` (unchanged since Day 1, so old databases keep working). */
+export function migrateSqlite(db: DatabaseSync) {
   const { user_version: current } = db.prepare("PRAGMA user_version").get() as { user_version: number };
   for (const m of MIGRATIONS) {
     if (m.version <= current) continue;
-    tx(db, () => {
+    db.exec("BEGIN IMMEDIATE");
+    try {
       db.exec(m.sql);
       db.exec(`PRAGMA user_version = ${m.version}`);
-    });
+      db.exec("COMMIT");
+    } catch (err) {
+      db.exec("ROLLBACK");
+      throw err;
+    }
   }
 }
 
-export function openDb(path: string): DB {
+/** Opens (or creates) a SQLite database file, or ":memory:", and brings its schema up to date. */
+export function openSqlite(path: string): SqliteDatabase {
   if (path !== ":memory:") mkdirSync(dirname(path), { recursive: true });
-  const db = new DatabaseSync(path);
-  db.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000; PRAGMA synchronous = NORMAL;");
-  migrate(db);
-  return db;
-}
-
-/** Runs fn in a write transaction; rolls back if it throws. Calls don't nest. */
-export function tx<T>(db: DB, fn: () => T): T {
-  db.exec("BEGIN IMMEDIATE");
-  try {
-    const result = fn();
-    db.exec("COMMIT");
-    return result;
-  } catch (err) {
-    db.exec("ROLLBACK");
-    throw err;
-  }
+  const raw = new DatabaseSync(path);
+  raw.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000; PRAGMA synchronous = NORMAL;");
+  migrateSqlite(raw);
+  return new SqliteDatabase(raw);
 }

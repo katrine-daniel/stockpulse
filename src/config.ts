@@ -7,6 +7,8 @@ export interface Config {
   port: number;
   host: string;
   dbPath: string;
+  /** PostgreSQL connection URL. When set, it is used instead of the SQLite file at dbPath. Secret: never logged. */
+  databaseUrl: string | null;
   corsOrigins: string[];
   holdMinutes: number;
   logLevel: string;
@@ -68,6 +70,20 @@ function nonEmpty(env: NodeJS.ProcessEnv, name: string, fallback: string) {
   return v.trim();
 }
 
+/** DATABASE_URL: empty means SQLite. The value contains a password, so errors never repeat it. */
+function databaseUrl(raw: string | undefined): string | null {
+  const v = raw?.trim() ?? "";
+  if (v === "") return null;
+  let url: URL | null = null;
+  try {
+    url = new URL(v);
+  } catch { /* reported below */ }
+  if (!url || !["postgres:", "postgresql:"].includes(url.protocol) || !url.hostname) {
+    throw new Error("DATABASE_URL must be a PostgreSQL connection URL like postgresql://user:password@host/dbname?sslmode=require (or empty for SQLite)");
+  }
+  return v;
+}
+
 function trustProxy(raw: string | undefined): boolean | string {
   const v = raw?.trim() ?? "";
   if (v === "" || v === "false") return false;
@@ -92,6 +108,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     port,
     host: nonEmpty(env, "HOST", "0.0.0.0"),
     dbPath: nonEmpty(env, "DB_PATH", "data/stockpulse.db"),
+    databaseUrl: databaseUrl(env.DATABASE_URL),
     corsOrigins: origins(env.CORS_ORIGINS, ["http://localhost:5173", "http://127.0.0.1:5173", "https://katrine-daniel.github.io"]),
     holdMinutes,
     logLevel,
