@@ -3,6 +3,8 @@
 Base URL: `http://localhost:3000` locally, or your Render URL in production.
 All stores, products and stock are **sample demo data** (5 fictional Gurgaon stores, 30 products).
 
+Interactive OpenAPI docs (Swagger UI), generated from the same JSON schemas that validate requests, are served by the API at **`/docs`**; the OpenAPI 3 document is at `/docs/json`. The API behaves the same on SQLite (local) and PostgreSQL (production).
+
 ## Conventions
 
 **Success**
@@ -71,10 +73,13 @@ Expired pickup holds are released before every `/api/*` request and every 30 sec
 ## System
 
 ### `GET /health`
-`{ status: "ok", database: "ok", schemaVersion, dataKind: "sample", seededAt, uptimeSeconds }`. 503 if the database can't be queried. Used as Render's health check.
+`{ status: "ok", database: "ok", databaseType: "sqlite" | "postgres", schemaVersion, version, dataKind: "sample", seededAt, uptimeSeconds }`. `databaseType` says which database is in use; the connection URL is never shown. 503 if the database can't be queried. Used as Render's health check.
 
 ### `GET /`
-Name, short description and the list of endpoints.
+Name, version, short description, a link to `/docs` and the list of endpoints.
+
+### `GET /docs` · `GET /docs/json`
+OpenAPI docs (Swagger UI) and the OpenAPI 3 document. Signed-in routes are marked with the `bearerAuth` scheme. The page gets its own Content-Security-Policy (same-origin scripts only); every other response keeps the strict API policy.
 
 ## Sign-in (retailers and admins)
 

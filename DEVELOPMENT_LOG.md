@@ -226,3 +226,43 @@ A commit can't contain its own hash, so each entry names its commit message, and
 - Manual check (API on port 3100, Vite with `VITE_API_URL=http://localhost:3100`, "Live API" mode): "doodh" suggests "doodh → Toned Milk" and shows 1 result; "mlik" shows "Did you mean milk?" in the suggestions and the empty state with popular products; `GET /api/products/search?q=mlik` returns `didYouMean: "milk"`; no console errors. Servers stopped afterwards.
 
 **Commit:** `feat: typo-tolerant search with Hindi/English aliases and did-you-mean`
+
+---
+
+## Day 8 – 2026-12-10
+
+**Previous commit:** `5e86d1a`
+
+**Task:** Free production setup (PostgreSQL) and the v1.0.0 release.
+
+**Why:** Render's free web service has no persistent disk, so a SQLite file would be wiped on every restart and deploy. To host the whole app for free, the data has to live in a free hosted PostgreSQL database (Neon or Supabase), while local development and tests keep working with SQLite and no services, accounts or keys.
+
+**Changes:**
+- **Database layer** (`src/db/`): an async interface (`all`, `get`, `run` returning changed rows and `RETURNING` rows, `exec`, `transaction`). SQLite adapter wraps `node:sqlite` and runs transactions one at a time through a queue, so concurrent requests can't interleave inside each other's transactions. PostgreSQL adapter uses a `pg` pool (SSL from the URL, e.g. `?sslmode=require`; COUNT/SUM parsed as numbers; idle-connection errors logged without crashing). Queries made while a transaction runs join it automatically (AsyncLocalStorage), so service code didn't need a transaction handle passed around. `DATABASE_URL` set → PostgreSQL, otherwise SQLite at `DB_PATH`.
+- **Shared SQL**: `?` placeholders converted to `$1…` for PostgreSQL (quotes skipped), `RETURNING` instead of `lastInsertRowid`, `ON CONFLICT DO NOTHING` instead of `INSERT OR IGNORE`, `CASE WHEN` instead of `SUM(qty > 0)`, no PRAGMA outside the SQLite adapter.
+- **Migrations**: `src/db.ts` moved to `src/db/sqlite.ts` with the migration array byte-for-byte unchanged (still `user_version`); a copy of the 3 December local database opened, migrated and kept its data. PostgreSQL gets the equivalent DDL (identity ids, `DOUBLE PRECISION`, text in the "C" collation so ids and ISO timestamps sort like SQLite; timestamps stay ISO-8601 text on both) tracked in `schema_migrations` under an advisory lock.
+- **Services, auth and routes async.** Reservation safety identical on both: conditional `UPDATE … WHERE qty >= ?` per line inside one transaction, now locking rows in product order (no deadlocks between multi-item reservations); the idempotency key is inserted inside the transaction, and a duplicate key sent at the same moment (unique violation) is answered as a replay; cancel/expiry release exactly once (guarded status update); Ready/Completed changes are guarded on the status just read. Back-in-stock alerts are collected per request instead of in shared state. Seeding uses multi-row inserts and only seeds an empty database; demo accounts use `ON CONFLICT DO NOTHING`.
+- **Config and health**: `DATABASE_URL` validated at start-up (must be a postgres:// or postgresql:// URL with a host; the error never repeats the value); the server prints which database it uses, never the URL. `/health` adds `databaseType` and `version`.
+- **OpenAPI** at `/docs` (Swagger UI) and `/docs/json` with `@fastify/swagger` + `@fastify/swagger-ui`, generated from the route schemas, with tags, summaries and the Bearer scheme on signed-in routes. The docs page gets its own CSP (same-origin scripts, inline styles); every other response keeps the strict API policy.
+- **Tests**: `test/helpers/db.ts` gives each test a fresh SQLite in-memory database, or with `TEST_DATABASE_URL` a PostgreSQL database in its own throwaway schema (dropped afterwards). All API test files use it; SQLite-only checks (query plans, the old-database upgrade) are skipped or replaced by an equivalent on PostgreSQL. New `test/db.test.ts` (8) and tests for `DATABASE_URL`, `databaseType` and `/docs`.
+- **CI**: new `postgres` job with a PostgreSQL 17 service container runs the full API suite (500 concurrent reservations, idempotency, expiry, restart persistence) and starts the server on PostgreSQL to check `/health` and `/docs/json`. Local `npm test` needs no services.
+- **Deployment config**: `render.yaml` on `plan: free`, no `disk`, `DATABASE_URL` with `sync: false`, `AUTH_SECRET` generated, `CORS_ORIGINS` for GitHub Pages, `NODE_VERSION` 24, health check `/health`. `.env.example` documents `DATABASE_URL` (commented out) next to `DB_PATH`.
+- **Docs and release**: README Highlights, "Deployment (free)" with click-by-click Neon/Supabase, Render and GitHub-variable steps, a free-tier limitations table (figures checked against the providers' pages on 2026-12-10; the README says they can change and recommends against keep-alive pingers), updated architecture, database, variables, testing and structure sections. `docs/API.md` covers `/docs` and the new health fields. New `CHANGELOG.md` up to v1.0.0. `package.json` was already at 1.0.0, so no bump was needed.
+- Choices: `@types/pg` added as a dev dependency so the type-check covers the PostgreSQL adapter (types only, nothing at runtime). Timestamps stay text instead of `TIMESTAMP` so both databases compare them identically. The work went into two commits as the plan allows: the PostgreSQL support (with the `/docs` route code) first, then the docs and release notes.
+
+**Files modified:**
+- `src/db/index.ts`, `src/db/types.ts`, `src/db/postgres.ts` (new), `src/db.ts` → `src/db/sqlite.ts`
+- `src/services.ts`, `src/app.ts`, `src/auth.ts`, `src/seed.ts`, `src/server.ts`, `src/config.ts`
+- `test/helpers/db.ts`, `test/db.test.ts` (new), `test/api.test.ts`, `test/auth.test.ts`, `test/config.test.ts`, `test/flows.test.ts`, `test/privacy.test.ts`, `test/security.test.ts`
+- `.github/workflows/ci.yml`, `render.yaml`, `.env.example`, `package.json`, `package-lock.json`
+- `README.md`, `docs/API.md`, `CHANGELOG.md` (new), `DEVELOPMENT_LOG.md`
+
+**Tests:**
+- `npm test`: 176/176 pass on SQLite. `test:api` 142 (27 API, 13 auth, 13 privacy, 19 security, 3 flows, 8 configuration, 8 database (new), 28 search, 23 logic); `test:web` 34 in 7 files (frontend unchanged).
+- The same 142 API tests pass on PostgreSQL 17 (local Docker container and CI); the race, idempotency, restart and expiry tests passed 3 extra runs in a row; no test schemas left behind.
+- `npm run lint`: clean. `npm run typecheck`: clean. `npm run build`: passes; main bundle 336.4 kB (105.7 kB gzip), unchanged.
+- Manual check on PostgreSQL (API on port 3100 with `DATABASE_URL`): first start migrates and seeds; `/health` shows `databaseType: "postgres"`; reserve (37 → 36), restart (no re-seed, reservation kept), cancel (back to 37); `/docs` renders in the browser with no CSP errors; the React app (Vite with `VITE_API_URL=http://localhost:3100`) shows "Connected to the StockPulse API" and the demo retailer sign-in works. Servers and the test container stopped afterwards.
+- CI for `d3d5fe8`: `test` and `postgres` jobs green; Pages deployed.
+- Deployment: no backend is deployed yet (repo homepage empty, no onrender.com URL in the live site's JavaScript). The frontend is live and runs the offline demo until the steps in README → "Deployment (free)" are done.
+
+**Commit:** `feat: support PostgreSQL for free hosting, OpenAPI docs at /docs` and `docs: free deployment guide and v1.0.0 release notes`
