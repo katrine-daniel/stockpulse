@@ -49,7 +49,7 @@ function QtyEditor({ storeId, product }: { storeId: string; product: Product }) 
         inputMode="numeric"
         aria-label={`Quantity of ${product.name}`}
         aria-invalid={error}
-        className="h-8 w-11 border-x border-slate-200 bg-transparent text-center text-sm font-semibold tabular-nums focus:outline-none"
+        className="h-8 w-11 border-x border-slate-200 bg-transparent text-center text-sm font-semibold tabular-nums focus:outline-none focus:ring-2 focus:ring-inset focus:ring-brand-600"
         value={draft}
         onChange={(e) => setDraft(e.target.value.replace(/[^0-9]/g, "").slice(0, 4))}
         onBlur={() => commit(draft)}
@@ -313,7 +313,7 @@ function Dashboard({ user }: { user: SessionUser | null }) {
               </div>
             )}
             <SampleBadge />
-            <label className={cx(inputBase, "inline-flex h-10 items-center gap-2")}>
+            <label className={cx(inputBase, "inline-flex h-10 items-center gap-2 focus-within:border-brand-600 focus-within:ring-2 focus-within:ring-brand-600/40")}>
               <StoreIcon className="size-4 shrink-0 text-brand-500" />
               <select id="retailer-store" aria-label="Store" className="bg-transparent pr-1 font-medium focus:outline-none disabled:opacity-100" value={scope} disabled={allowedIds.length === 1} onChange={(e) => setScope(e.target.value)}>
                 {STORES.filter((s) => allowedIds.includes(s.id)).map((s) => <option key={s.id} value={s.id}>{s.name} · {s.area}</option>)}
