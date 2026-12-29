@@ -25,7 +25,7 @@ export function LocalityPicker({ bare }: { bare?: boolean }) {
       <span className="sr-only">Your area in Gurgaon</span>
       <select
         id={bare ? "locality-search" : "locality"}
-        className="bg-transparent pr-1 font-medium text-slate-900 focus:outline-none"
+        className="bg-transparent pr-1 font-medium text-slate-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-600"
         value={locality.id}
         onChange={(e) => setLocality(e.target.value)}
       >
